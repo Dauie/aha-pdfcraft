@@ -5,6 +5,8 @@
 
 // PLAN: apps/pdfcraft-web/Cargo.toml needs `craft = { workspace = true, features = ["host", "platform", "ui", "web-host"] }`; the manifest is not in this set's Files table.
 
+#[cfg(target_arch = "wasm32")]
+mod aha_handoff;
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
 
@@ -16,7 +18,10 @@ fn main() {
 
     let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
     wasm_bindgen_futures::spawn_local(async move {
-        let Some(canvas) = app_canvas() else { return };
+        let Some(canvas) = app_canvas() else {
+            crate::aha_handoff::failed();
+            return;
+        };
         let started = eframe::WebRunner::new()
             .start(
                 canvas,
@@ -25,6 +30,7 @@ fn main() {
                     // `settings::open()` is a store over `craft::settings::LocalStorageFiles` on wasm32, with the former PrintCraft key migrated.
                     let settings = pdfcraft_ui_egui::settings::open();
                     install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
+                    crate::aha_handoff::install(&cc.egui_ctx);
                     let ctx = cc.egui_ctx.clone();
                     let wake = craft::host::Wake::new(move || ctx.request_repaint());
                     // Files to open: a `?file=` download, the embedding page's `pdfcraft:open`, a drop.
@@ -113,6 +119,7 @@ fn main() {
                 }),
             )
             .await;
+        crate::aha_handoff::started(started.is_ok());
         if let Err(e) = started {
             eframe::web_sys::console::error_1(&e);
             if let Some(bridge) = app_canvas().as_ref().and_then(host::Bridge::connect) {

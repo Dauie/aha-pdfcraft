@@ -124,7 +124,7 @@ fn report_launch_profile_error(error: &str) {
             return;
         }
         let _ = rfd::MessageDialog::new()
-            .set_title("PdfCraft Nightly")
+            .set_title("Aha Imprint Nightly")
             .set_description(error)
             .set_level(rfd::MessageLevel::Error)
             .set_buttons(rfd::MessageButtons::Ok)
@@ -584,7 +584,7 @@ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
 /// The window and renderer settings for one run.
 fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title(app_title())
+        .with_title(if is_nightly() { "Aha Imprint Nightly" } else { "Aha Imprint" })
         .with_inner_size([1440.0, 920.0])
         .with_min_inner_size(pdfcraft_ui_egui::MIN_WINDOW_SIZE)
         .with_drag_and_drop(true)
@@ -898,7 +898,7 @@ fn app_creator<'a>(
             }
         }
         if !create_images && !skipped.is_empty() {
-            app.notify_fmt("Left out because the name is not UTF-8, so PdfCraft can't use it: {names}", &[("names", &skipped.join(", "))]);
+            app.notify_fmt("Left out because the name is not UTF-8, so Aha Imprint can't use it: {names}", &[("names", &skipped.join(", "))]);
         }
         startup_stage(startup_time, "entering UI event loop");
         app.startup_time = Some(startup_time);
@@ -912,7 +912,7 @@ fn app_creator<'a>(
 /// `unsafe` calls.
 fn notify_software_renderer(app: &mut PdfCraftApp, device_type: eframe::wgpu::DeviceType) {
     if device_type == eframe::wgpu::DeviceType::Cpu {
-        app.notify_tr("PdfCraft is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.");
+        app.notify_tr("Aha Imprint is drawing without a graphics processor, so it may be slow. Updating the graphics driver may help.");
     }
 }
 

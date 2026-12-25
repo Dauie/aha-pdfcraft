@@ -155,7 +155,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if files.is_empty() && app.recent_limit > 0 {
         screen = screen.max_recent(0).section(StartPlace::AfterSections, |ui, _| {
             Section::fixed(tl!("Recent").to_string()).strength(HeaderStrength::Heading).quiet_header().show(ui, |ui, _| {
-                Text::new(tl!("Files you open in PdfCraft appear here. Drop a PDF anywhere to open it.").to_string()).shade(Shade::Muted).show(ui);
+                Text::new(tl!("Files you open in Aha Imprint appear here. Drop a PDF anywhere to open it.").to_string()).shade(Shade::Muted).show(ui);
             });
         });
     }
@@ -169,7 +169,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .offers_open(false)
         .pinned_title(tl!("Folders").to_string())
         .section(StartPlace::BeforeRecent, |ui, _| {
-            let _ = Text::new(tl!("Welcome to PdfCraft").to_string()).role(TypeRole::Display).show(ui);
+            let _ = Text::new(tl!("Welcome to Aha Imprint").to_string()).role(TypeRole::Display).show(ui);
             let _ = Text::new(tl!("An open-source PDF workbench — local, private, and scriptable.").to_string()).show(ui);
         });
     if community_card {
@@ -184,7 +184,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                         asked.borrow_mut().push(Asked::CloseCommunityCard);
                     }
                 });
-                let _ = Text::new(tl!("Get help, share feedback and follow development on Discord.").to_string()).show(ui);
+                let _ = Text::new(tl!("Follow the upstream PdfCraft community on Discord.").to_string()).show(ui);
                 Row::new().wrap(true).show(ui, |ui, _| {
                     for (i, link) in pdfcraft_engine::links::LINKS.iter().enumerate() {
                         let label = if i == 0 { tl!("Join our Discord") } else { tl!(link.label) };

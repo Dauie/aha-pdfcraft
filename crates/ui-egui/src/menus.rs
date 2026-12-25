@@ -18,7 +18,11 @@ use crate::{PdfCraftApp, RightPanel};
 pub(super) mod tab_context;
 
 /// The app's name in the menus the layouts write (About, Hide, Quit).
-pub(crate) const APP_NAME: &str = "PdfCraft";
+pub(crate) const APP_NAME: &str = "Aha Imprint";
+
+pub(crate) fn studio_name() -> &'static str {
+    if crate::settings::is_nightly() { "Aha Imprint Nightly" } else { APP_NAME }
+}
 
 /// Menu-only commands. The registry's commands keep their own ids.
 pub(crate) const CUT: &str = "edit.cut";
@@ -311,7 +315,7 @@ fn translate(english: &'static str) -> String {
 
 /// The layouts' own labels (About, Quit, Window…) through the app's translations.
 pub(crate) fn layout_options() -> LayoutOptions<'static> {
-    LayoutOptions::new(APP_NAME).label(&translate)
+    LayoutOptions::new(studio_name()).label(&translate)
 }
 
 /// The platform the window's shell runs on, for menus drawn in the window.
