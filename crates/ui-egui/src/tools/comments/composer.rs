@@ -1,6 +1,6 @@
 use super::bridge::new_comment;
 use super::geometry::{drawn_text_box_rect, page_rotation, text_box_rect};
-use super::state::{ComposerKind, PageCx};
+use super::state::{Composer, ComposerKind, PageCx};
 use super::{CommentPrefs, CommentTool, DocInfo, DocView, Edit, LineEnding, Markup, NoteIcon, Rect, Shape};
 use craft::review::ui::thread::{CommentComposer, ComposerClose, ComposerDraft};
 
@@ -50,6 +50,8 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
         ComposerKind::Edit(_) => ComposerDraft::Edit,
         _ => ComposerDraft::New,
     };
+    // The card empties its text when it closes, for whatever reason.
+    let typed = c.text.clone();
     let output = CommentComposer::new(anchor, &mut c.text)
         .header(tl!(title), &prefs.author)
         .hint(hint)
@@ -59,11 +61,34 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
         .fixed_rows()
         .show(ui);
     if output.cancelled {
-        view.session.comments.composer = None;
+        // A shortcut closes the card too, and must not throw the comment away.
+        let comments = &mut view.session.comments;
+        let closed = comments.composer.take().map(|c| Composer { text: typed, ..c }).filter(|c| !c.text.trim().is_empty());
+        if comments.command_frames > 0 {
+            comments.composer = closed;
+        } else {
+            comments.closed_composer = closed;
+        }
         return None;
     }
-    let text = output.posted?;
+    finish(view, info, prefs, output.posted?)
+}
+
+/// The text of the open composer, if posting it would change the document.
+pub(crate) fn unposted(view: &DocView, info: &DocInfo) -> Option<String> {
+    let c = view.session.comments.composer.as_ref().filter(|c| !c.text.trim().is_empty())?;
+    let ComposerKind::Edit(index) = c.kind else { return Some(c.text.trim_end().to_owned()) };
+    let comment = info.annotations.iter().find(|a| a.page == c.page && a.index == index)?;
+    let typewriter = comment.subtype == "FreeText" && comment.intent.as_deref() == Some("FreeTextTypeWriter");
+    let text = if typewriter { c.text.as_str() } else { c.text.trim_end() };
+    let before = comment.contents.as_deref().unwrap_or_default();
+    (text != before && c.text != before).then(|| text.to_owned())
+}
+
+/// Closes the composer and gives the edit that posts `text`.
+pub(crate) fn finish(view: &mut DocView, info: &DocInfo, prefs: &CommentPrefs, text: String) -> Option<Edit> {
     let c = view.session.comments.composer.take()?;
+    let page = c.page;
     match c.kind {
         ComposerKind::Edit(index) => {
             info.annotations.iter().any(|a| a.page == page && a.index == index).then_some(Edit::SetAnnotationContents { page, index, text })

@@ -1301,6 +1301,63 @@ fn sticky_note_composer_posts_and_returns_to_select() {
     assert_eq!(comments(&h).len(), 1);
 }
 
+/// The text in the open comment card.
+fn draft(h: &Harness<'static, PdfCraftApp>) -> Option<&str> {
+    h.state().views[0].session.comments.composer.as_ref().map(|c| c.text.as_str())
+}
+
+/// A shortcut closes the card in the frame it is pressed. The comment used to be gone then, without a word.
+#[test]
+fn a_shortcut_keeps_the_comment_being_typed() {
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+    click_pt(&mut h, (250.0, 180.0));
+    field(&h, "Add a comment").type_text("Draft");
+    h.run_steps(2);
+    let zoom = h.state().views[0].zoom();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(5);
+    assert!(h.state().views[0].zoom() > zoom, "the shortcut ran");
+    assert_eq!(draft(&h), Some("Draft"));
+    assert!(comments(&h).is_empty(), "nothing is posted by it");
+    // Escape still throws the card away, for good.
+    field(&h, "Add a comment").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(draft(&h), None);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
+    h.run_steps(5);
+    assert_eq!(draft(&h), None, "a later shortcut doesn't bring it back");
+}
+
+/// Save writes the comment being typed, as it does the text of a box or a form field.
+#[test]
+fn saving_posts_the_comment_being_typed() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-ui-comment-draft-{}.pdf", std::process::id()));
+    let target = path.to_string_lossy().into_owned();
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+    let id = h.state().views[0].id;
+    let bytes = h.state().session.get(id).unwrap().bytes.as_ref().clone();
+    std::fs::write(&path, &bytes).unwrap();
+    h.state_mut().close_tab(0);
+    h.state_mut().open_bytes(&egui::Context::default(), "draft.pdf", Some(target), bytes).unwrap();
+    h.run_steps(3);
+    h.set_option("quick", "note").unwrap();
+    click_pt(&mut h, (250.0, 180.0));
+    field(&h, "Add a comment").type_text("Draft");
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(6);
+    assert_eq!(draft(&h), None, "posted");
+    assert_eq!(comments(&h).iter().map(|c| c.contents.as_deref()).collect::<Vec<_>>(), [Some("Draft")]);
+    let mut session = pdfcraft_engine::Session::new();
+    let saved = session.open("saved.pdf", None, std::fs::read(&path).unwrap(), None).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let saved = session.get(saved).unwrap();
+    assert!(saved.info.annotations.iter().any(|a| a.contents.as_deref() == Some("Draft")), "it is in the file");
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
+}
+
 /// #2583: a sticky note is saved NoRotate, so on a turned page its icon is drawn upright from
 /// where it was placed (right and down), not where its `/Rect` lies as displayed. The Select tool
 /// picks it where it is drawn.

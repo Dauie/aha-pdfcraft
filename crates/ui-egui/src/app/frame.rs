@@ -24,6 +24,9 @@ impl PdfCraftApp {
         self.control_before_input(ctx);
         let typing_refused = std::mem::take(&mut self.typing_refused);
         embed::before_input(ctx, |output| {
+            for view in &mut self.views {
+                view.session.comments.before_commands(!output.fired.is_empty());
+            }
             for fired in &output.fired {
                 // A key pressed with typing the field refused (⌘S right after Enter) goes with the refusal.
                 if typing_refused && fired.source == craft::ui::runtime::commands::FireSource::Key {

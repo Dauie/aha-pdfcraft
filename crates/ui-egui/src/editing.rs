@@ -1749,6 +1749,7 @@ impl PdfCraftApp {
                 || v.session.content.draft.is_some()
                 || v.session.line_editor.as_ref().is_some_and(|ed| ed.has_changes())
                 || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
+                || v.session.comments.composer.is_some()
         });
         if self.active != Some(i) {
             if !typing {
@@ -1756,7 +1757,25 @@ impl PdfCraftApp {
             }
             self.active = Some(i);
         }
-        self.commit_form_typing(ctx) && self.commit_open_fill_text(ctx, i, id) && self.commit_open_text_edits(ctx, i, id)
+        self.commit_form_typing(ctx)
+            && self.commit_open_fill_text(ctx, i, id)
+            && self.commit_open_text_edits(ctx, i, id)
+            && self.commit_open_comment(ctx, i, id)
+    }
+
+    /// Save posts the comment still open in its card first, so the typed text is in the file.
+    fn commit_open_comment(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        let Some(doc) = self.session.get(id) else { return true };
+        let Some(view) = self.views.get_mut(i) else { return true };
+        let Some(text) = crate::comments::unposted_comment(view, &doc.info) else { return true };
+        // What a refusal puts back: typed text must not be lost.
+        let (composer, replace) = (view.session.comments.composer.clone(), view.session.comments.replace.clone());
+        let edit = crate::comments::finish_composer(view, &doc.info, &self.comment_prefs, text);
+        let posted = edit.is_some_and(|edit| self.apply_edit(ctx, edit));
+        if !posted && let Some(view) = self.views.get_mut(i) {
+            (view.session.comments.composer, view.session.comments.replace) = (composer, replace);
+        }
+        posted
     }
 
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on
@@ -1865,6 +1884,7 @@ impl PdfCraftApp {
             || v.session.fill_text.as_ref().is_some_and(|t| !t.text.trim().is_empty())
             || new_text_typed(v)
             || v.session.line_editor.as_ref().map_or_else(|| false, |ed| ed.has_unsaved_text())
+            || crate::comments::unposted_comment(v, &doc.info).is_some()
     }
 }
 
@@ -3785,6 +3805,28 @@ mod revert_draft_tests {
         app.views[0].session.content.draft = Some(draft("Typed"));
         assert!(!app.session.get(app.views[0].id).unwrap().dirty);
         assert!(app.has_unsaved_work(0));
+    }
+
+    /// A comment typed and not posted is lost on close unless the save prompt appears.
+    #[test]
+    fn a_comment_being_typed_counts_as_unsaved_work() {
+        use crate::comments::{Composer, ComposerKind};
+        let mut app = app();
+        let composer = |kind, text: &str| Some(Composer { page: 0, at: [72.0, 72.0], kind, text: text.into(), focus: false });
+        app.views[0].session.comments.composer = composer(ComposerKind::Note, " \n");
+        assert!(!app.has_unsaved_work(0), "nothing typed yet");
+        app.views[0].session.comments.composer = composer(ComposerKind::Note, "Typed");
+        assert!(app.has_unsaved_work(0));
+        let (ctx, id) = (egui::Context::default(), app.views[0].id);
+        assert!(app.commit_typing_in(&ctx, id));
+        let info = &app.session.get(id).unwrap().info;
+        let index = info.annotations.iter().find(|a| a.contents.as_deref() == Some("Typed")).expect("posted").index;
+        assert!(app.views[0].session.comments.composer.is_none());
+        // Opening a comment to edit it changes nothing until something is typed.
+        app.views[0].session.comments.composer = composer(ComposerKind::Edit(index), "Typed");
+        assert!(!app.has_unsaved_typing(0));
+        app.views[0].session.comments.composer = composer(ComposerKind::Edit(index), "Typed more");
+        assert!(app.has_unsaved_typing(0));
     }
 
     /// Close ▸ Save, and Quit ▸ Save, write the text typed into a new text box before the tab
