@@ -62,7 +62,9 @@ const fn menu_item(label: &'static str, icon: &'static str, actions: &'static [&
     ToolItem { label, icon, command, availability: Ready, actions }
 }
 
-use Availability::{Planned, Provider, Ready};
+#[cfg(not(target_arch = "wasm32"))]
+use Availability::Provider;
+use Availability::{Planned, Ready};
 
 const RED: [u8; 3] = [0xE0, 0x3E, 0x3E];
 const PURPLE: [u8; 3] = [0x8E, 0x4E, 0xE6];
@@ -530,6 +532,8 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
             ],
         }],
     },
+    // The browser edition has no way to set up a model, so it does not offer the tools that need one.
+    #[cfg(not(target_arch = "wasm32"))]
     ToolGroup {
         id: "ai",
         label: "AI assistant",
