@@ -43,6 +43,7 @@ mod chrome;
 pub use combine_ui::{CombineView, Lock as CombineLock, SortKey};
 mod commands;
 pub mod control;
+pub mod keystrokes;
 mod menus;
 mod properties_session;
 /// Header & footer / watermark / background dialog types (tests and automation).
@@ -295,6 +296,8 @@ pub struct PdfCraftApp {
     /// A field refused the typing committed this frame: the shortcuts pressed in the same frame
     /// (⌘S right after Enter), which fire at the start of the next, don't run behind the refusal.
     pub(crate) typing_refused: bool,
+    /// Hands the keys of a slow frame over in steps, so that fast typing loses none.
+    pub(crate) keystrokes: keystrokes::Keystrokes,
     pub mode: Mode,
     /// Workspace used for newly opened PDFs; independent of PDF Initial View metadata.
     pub default_mode: Mode,

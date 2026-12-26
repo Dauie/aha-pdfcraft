@@ -307,6 +307,7 @@ impl PdfCraftApp {
             active: None,
             last_frame_active: None,
             typing_refused: false,
+            keystrokes: Default::default(),
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
             view_defaults: Default::default(),
@@ -796,6 +797,8 @@ impl PdfCraftApp {
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        // Fast typing: keys that open, close or leave something each get a frame of their own.
+        self.keystrokes.hand_over(ctx, raw, crate::keystrokes::Place::of(ctx));
         // The commands the keys and clicks an agent queued fire here, held to its folders.
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.prepare_raw_input(ctx, raw));
