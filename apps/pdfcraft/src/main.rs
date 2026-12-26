@@ -90,7 +90,7 @@ fn app_id() -> &'static str {
 }
 
 fn app_title() -> &'static str {
-    if is_nightly() { "PdfCraft Nightly" } else { "PdfCraft" }
+    if is_nightly() { "Aha Imprint Nightly" } else { "Aha Imprint" }
 }
 
 fn app_icon_png() -> &'static [u8] {
@@ -102,7 +102,7 @@ fn built_version() -> &'static str {
 }
 
 fn nightly_version_line() -> String {
-    format!("PdfCraft {} (nightly-v1)", built_version())
+    format!("Aha Imprint {} (nightly-v1)", built_version())
 }
 
 fn initialize_nightly_process_identity() -> Result<(), String> {
@@ -114,13 +114,13 @@ fn refusal_dialog(flavor: build_flavor::BuildFlavor, desktop_session: bool, maco
 }
 
 fn report_launch_profile_error(error: &str) {
-    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("PdfCraft launch profile: {error}\n"));
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("Aha Imprint launch profile: {error}\n"));
     let desktop_session = cfg!(windows)
         || cfg!(target_os = "macos")
         || (cfg!(target_os = "linux") && ["DISPLAY", "WAYLAND_DISPLAY"].into_iter().any(|key| std::env::var_os(key).is_some_and(|v| !v.is_empty())));
     if refusal_dialog(build_flavor::COMPILED, desktop_session, cfg!(target_os = "macos")) {
         if let Err(err) = initialize_nightly_process_identity() {
-            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("PdfCraft launch profile: {err}\n"));
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("Aha Imprint launch profile: {err}\n"));
             return;
         }
         let _ = rfd::MessageDialog::new()
@@ -166,13 +166,13 @@ fn prepare_launch() -> Option<Vec<std::ffi::OsString>> {
 const USAGE: &str = "\
 Usage: pdfcraft [options] [files…]
 
-Opens the files in the PdfCraft desktop app.
+Opens the files in the Aha Imprint desktop app.
 
 Options:
   --two-paged                 open command-line PDFs in noncontinuous two-page view
-  --new-window                open a window of its own instead of passing the files to a running PdfCraft
+  --new-window                open a window of its own instead of passing the files to a running Aha Imprint
   --create-images [images…]   put the images in one PDF and ask for the page DPI
-  --combine files…            add the files to the Combine files tab, of a running PdfCraft if there is one
+  --combine files…            add the files to the Combine files tab, of a running Aha Imprint if there is one
   --control <PORT>            enable the UI control channel on 127.0.0.1:<PORT> (0: a free port, printed on stderr)
   --control-token-file <FILE> the control channel's token, from FILE (or --control-token <TOKEN>)
   --page N, --zoom 150, --layout continuous, --theme dark, …
@@ -229,7 +229,7 @@ fn agents_link(ctx: &egui::Context, dir: std::path::PathBuf, launched: Option<Op
         });
         Ok(guard)
     });
-    let version = format!("PdfCraft {}", env!("CARGO_PKG_VERSION"));
+    let version = format!("Aha Imprint {}", env!("CARGO_PKG_VERSION"));
     let agents = Agents::new(dir.clone(), version, switch, read_prefs(&dir), save, guard_for);
     match launched {
         Some(port) => agents.launched_with_control(port),
@@ -366,7 +366,7 @@ fn main() -> eframe::Result {
     // and the launch could even be handed to a running PdfCraft. After the version and help
     // answers, so those still work.
     if let Some((flag, name)) = startup.control_unusable.take() {
-        let message = format!("{flag} {name}: the value is not UTF-8, so PdfCraft can't use it");
+        let message = format!("{flag} {name}: the value is not UTF-8, so Aha Imprint can't use it");
         log::error!("{message}");
         return Err(eframe::Error::AppCreation(message.into()));
     }
@@ -1249,10 +1249,10 @@ mod nightly_bootstrap_tests {
     fn stable_defaults_and_nightly_version_line() {
         assert!(!is_nightly());
         assert_eq!(app_id(), APP_ID);
-        assert_eq!(app_title(), "PdfCraft");
+        assert_eq!(app_title(), "Aha Imprint");
         assert_eq!(app_icon_png(), APP_ICON_PNG);
         assert!(!built_version().is_empty());
-        assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));
+        assert_eq!(nightly_version_line(), format!("Aha Imprint {} (nightly-v1)", built_version()));
         assert!(initialize_nightly_process_identity().is_ok());
     }
 

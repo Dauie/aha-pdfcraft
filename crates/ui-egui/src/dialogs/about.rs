@@ -31,9 +31,9 @@ fn info(version: Option<&str>) -> AboutInfo {
     info.links(
         pdfcraft_engine::links::LINKS
             .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let label = if i == 0 { tl!("Upstream ArtCraft Discord") } else { tl!(l.label) };
+            .filter(|l| pdfcraft_engine::links::shown(l.command))
+            .map(|l| {
+                let label = if l.command == "help.discord" { tl!("Upstream ArtCraft Discord") } else { tl!(l.label) };
                 AboutLink::new(label.to_string(), l.url).icon(IconId::new(l.icon))
             })
             .chain(std::iter::once(copy)),
@@ -118,7 +118,7 @@ mod tests {
             app.drain_text_copies(&egui::Context::default());
             let writes = recorded.lock().unwrap();
             assert_eq!(writes.len(), 1);
-            assert!(std::str::from_utf8(&writes[0]).unwrap().starts_with("PdfCraft "));
+            assert!(std::str::from_utf8(&writes[0]).unwrap().starts_with("Aha Imprint "));
         }
     }
 }

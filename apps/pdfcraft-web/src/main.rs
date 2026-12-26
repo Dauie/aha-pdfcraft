@@ -16,6 +16,10 @@ fn main() {
 
     use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
 
+    if !crate::aha_handoff::accepts_page() {
+        crate::aha_handoff::failed();
+        return;
+    }
     let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
     wasm_bindgen_futures::spawn_local(async move {
         let Some(canvas) = app_canvas() else {
@@ -75,7 +79,7 @@ fn main() {
                             match fetch_bytes(&url).await {
                                 Ok(bytes) => opens.open_bytes(name, Arc::from(bytes)),
                                 Err(e) => {
-                                    eframe::web_sys::console::error_1(&format!("PdfCraft: could not fetch {url}: {e}").into());
+                                    eframe::web_sys::console::error_1(&format!("Aha Imprint: could not fetch {url}: {e}").into());
                                     // Shown in the app too, not only in the console (#173).
                                     let text = pdfcraft_ui_egui::i18n::fmt(
                                         pdfcraft_ui_egui::i18n::t("Couldn't open {name}: {e}"),
@@ -104,7 +108,7 @@ fn main() {
                         bridge.post_ready();
                     } else if query_param("host").as_deref() == Some("parent") {
                         eframe::web_sys::console::warn_1(
-                            &"PdfCraft: ?host=parent needs a framing page on the same origin; saves download instead".into(),
+                            &"Aha Imprint: ?host=parent needs a framing page on the same origin; saves download instead".into(),
                         );
                     }
                     // `?control`: `window.pdfcraft`, the page's command API (`api`). Opt-in: the control
@@ -273,13 +277,13 @@ mod host {
     /// intake, which wakes the app. The host bridge has already cleaned the supplied name.
     fn queue_open(name: &str, data: &FileData, opens: &IntakeSender) {
         let FileData::Bytes(view) = data else {
-            eframe::web_sys::console::warn_1(&format!("PdfCraft: host file {name} came as a File; PdfCraft reads bytes only; not opened").into());
+            eframe::web_sys::console::warn_1(&format!("Aha Imprint: host file {name} came as a File; Aha Imprint reads bytes only; not opened").into());
             return;
         };
         // A file from the host is untrusted input: refuse an oversized one before copying it into the app's memory.
         if data.size() > MAX_OPEN_BYTES as f64 {
             eframe::web_sys::console::warn_1(
-                &format!("PdfCraft: host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20).into(),
+                &format!("Aha Imprint: host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20).into(),
             );
             return;
         }

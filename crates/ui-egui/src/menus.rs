@@ -234,6 +234,10 @@ const WINDOW: &[&str] = &["view.next_tab", "view.previous_tab"];
 const HELP: &[&str] =
     &["help.shortcuts", SEP, "help.app_page", "help.github", "help.website", "help.discord", SEP, "help.check_updates", SEP, "help.about"];
 
+/// Help without the commands of `links::NOT_IN_BROWSER`.
+#[cfg(any(target_arch = "wasm32", test))]
+const HELP_IN_BROWSER: &[&str] = &["help.shortcuts", SEP, "help.app_page", "help.github", SEP, "help.about"];
+
 /// Where the menu bar lists command `id`: the English titles of its menu and submenu, top menu first,
 /// as [`MenuBar`] builds them. The shortcuts window groups its rows by them. `None` for a command
 /// the bar lists by something other than its id (tools, documents, side panels) or not at all.
@@ -403,7 +407,11 @@ impl PdfCraftApp {
         )];
         sign.extend(list(SIGN, &mut used));
         let window = list(WINDOW, &mut used);
-        let mut help = list(HELP, &mut used);
+        #[cfg(not(target_arch = "wasm32"))]
+        let help_ids = HELP;
+        #[cfg(target_arch = "wasm32")]
+        let help_ids = HELP_IN_BROWSER;
+        let mut help = list(help_ids, &mut used);
         let mut view = vec![
             Node::submenu(tl!("Zoom"), list(ZOOM, &mut used)),
             Node::submenu(tl!("Rotate view"), list(&[ROTATE_CW, ROTATE_CCW], &mut used)),
@@ -636,6 +644,17 @@ mod tests {
 
     fn item<'b>(bar: &'b MenuBar, command: &CommandRef) -> &'b Item {
         bar.find(command).unwrap_or_else(|| panic!("{} is in the menus", command.key()))
+    }
+
+    /// The browser's Help menu is the desktop's without the community pages and the check for updates.
+    #[test]
+    fn the_browsers_help_menu_leaves_out_exactly_the_hidden_commands() {
+        let kept: Vec<&str> = HELP.iter().copied().filter(|id| *id != SEP && !pdfcraft_engine::links::NOT_IN_BROWSER.contains(id)).collect();
+        let shown: Vec<&str> = HELP_IN_BROWSER.iter().copied().filter(|id| *id != SEP).collect();
+        assert_eq!(shown, kept);
+        for id in pdfcraft_engine::links::NOT_IN_BROWSER {
+            assert!(HELP.contains(id) && commands::command(id).is_some(), "{id}");
+        }
     }
 
     #[test]

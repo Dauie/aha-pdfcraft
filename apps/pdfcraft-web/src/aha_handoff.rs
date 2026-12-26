@@ -77,3 +77,13 @@ pub(crate) fn install(ctx: &egui::Context) {
         }),
     );
 }
+
+/// Whether this is the page of this very edition: a program of another channel or app does not start on it.
+pub(crate) fn accepts_page() -> bool {
+    web_sys::window()
+        .and_then(|w| w.document())
+        .and_then(|d| d.document_element())
+        .and_then(|root| root.get_attribute("data-aha-id"))
+        .as_deref()
+        == Some(env!("AHA_STUDIO_ID"))
+}
