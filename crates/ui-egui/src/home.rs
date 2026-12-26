@@ -233,7 +233,7 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         .section(StartPlace::AfterSections, |ui, _| {
             let _ = Text::new(tl!("Privacy").to_string()).role(TypeRole::SectionCaption).shade(Shade::Muted).show(ui);
             let _ =
-                Text::new(tl!("Aha Imprint works offline. No telemetry, no account, and no cloud processing unless you add a provider.").to_string())
+                Text::new(tl!("Aha Imprint works offline. No telemetry, no account, and no cloud processing.").to_string())
                     .show(ui);
         });
     #[cfg(not(target_arch = "wasm32"))]
