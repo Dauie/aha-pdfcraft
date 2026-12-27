@@ -9,6 +9,10 @@
 mod aha_handoff;
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
+#[cfg(any(target_arch = "wasm32", test))]
+mod browser_write_queue;
+#[cfg(target_arch = "wasm32")]
+mod kept_files;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -46,14 +50,27 @@ fn main() {
                         ..craft::platform::browser_files::PickLimits::DEFAULT
                     };
                     let file_wake = wake.clone();
-                    let files = craft::platform::browser_files::BrowserFiles::new(move || file_wake.wake())
-                        .limits(limits)
-                        .page_saves(craft_web_host::files::page_save);
+                    let bridge = app_canvas().as_ref().and_then(host::Bridge::connect);
+                    let files = craft::platform::browser_files::BrowserFiles::new(move || file_wake.wake()).limits(limits);
+                    let (files, kept): (Arc<dyn craft::host::Files>, _) = if bridge.is_some() {
+                        (Arc::new(files.page_saves(craft_web_host::files::page_save)), None)
+                    } else {
+                        let write_wake = wake.clone();
+                        let kept = Arc::new(kept_files::KeptFiles::new(Arc::new(files), move || write_wake.wake()));
+                        (kept.clone(), Some(kept))
+                    };
                     let app_host = craft::host::Host::builder(pdfcraft_ui_egui::APP_INFO)
-                        .files(Arc::new(files))
+                        .files(files)
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
                         .build();
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
+                    if let Some(kept) = kept {
+                        let pending = kept.clone();
+                        app.browser_saves = Some(pdfcraft_ui_egui::BrowserSaves {
+                            take: Box::new(move || kept.take_completed()),
+                            pending: Box::new(move || pending.has_pending_saves()),
+                        });
+                    }
                     app.session = std::mem::take(&mut app.session).with_wall_clock(
                         || (js_sys::Date::now() / 1000.0).floor() as i64,
                         // JavaScript reports minutes west of UTC; the session uses seconds east.
@@ -94,7 +111,7 @@ fn main() {
                     // same-origin page embedding PdfCraft in an iframe (such as the Nextcloud
                     // app), or `data-host="page"` on the canvas, a host that runs the module in
                     // its own document.
-                    if let Some(bridge) = app_canvas().as_ref().and_then(host::Bridge::connect) {
+                    if let Some(bridge) = bridge {
                         // `?author=`: the host's name for the user signs their comments,
                         // unless they chose a name in PdfCraft (the web default is "Guest").
                         if let Some(author) = query_param("author").map(|a| a.trim().to_string()).filter(|a| !a.is_empty())

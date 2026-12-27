@@ -134,7 +134,7 @@ use dialogs::rename_ui;
 use dialogs::standards_ui;
 use dialogs::word_count_ui;
 pub use home::folders_ui;
-pub use hooks::{HostDirtyFn, HostSaveFn};
+pub use hooks::{BrowserSaves, CompletedBrowserSave, DOCUMENT_SAVE_PURPOSE, HostDirtyFn, HostSaveFn};
 use menus::tab_context;
 use panels::all_tools_ui;
 use panels::comments_panel;
@@ -571,6 +571,11 @@ pub struct PdfCraftApp {
     pub(crate) save_flow: craft::dialogs::save::SaveFlow<DocId>,
     /// A save waiting for the answer to a question it asked.
     pub(crate) pending_save: Option<editing::save::PendingSave>,
+    /// Only the standalone browser supplies this queue.
+    pub browser_saves: Option<BrowserSaves>,
+    pub(crate) browser_close_after_save: Option<editing::close::DeferredBrowserClose>,
+    /// A write changed the physical file without saving this document's current contents.
+    pub(crate) browser_save_invalidated: std::collections::HashSet<pdfcraft_engine::DocId>,
     /// Folders pinned to Home, and what they held when last listed.
     pub pinned: folders_ui::PinnedFolders,
     /// The pinned folders being listed off the UI thread.

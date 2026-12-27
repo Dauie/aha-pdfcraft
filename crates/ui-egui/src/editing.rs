@@ -6,7 +6,7 @@ use pdfcraft_engine::Edit;
 
 use crate::PdfCraftApp;
 
-mod close;
+pub(crate) mod close;
 pub(crate) mod save;
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -1868,7 +1868,7 @@ impl PdfCraftApp {
         } else {
             doc.dirty
         };
-        dirty || self.has_unsaved_typing(index)
+        dirty || self.browser_save_invalidated.contains(&v.id) || self.has_unsaved_typing(index)
     }
 
     /// Whether tab `index` holds work of its own that isn't in its document yet: form typing not

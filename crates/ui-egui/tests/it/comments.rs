@@ -938,6 +938,24 @@ fn interacting_with_comment_box_does_not_select_page_text() {
 }
 
 #[test]
+fn newly_typed_comment_text_is_reported_before_another_frame() {
+    let reported = std::rc::Rc::new(std::cell::Cell::new(false));
+    let out = reported.clone();
+    let mut h = harness(move |app| app.host_dirty = Some(Box::new(move |dirty| out.set(dirty))));
+    h.set_option("quick", "note").unwrap();
+    click_pt(&mut h, (250.0, 180.0));
+    h.run_steps(3);
+    field(&h, "Add a comment").focus();
+    h.run_steps(2);
+    assert!(!reported.get(), "opening an empty composer is not work at risk");
+
+    h.event(egui::Event::Text("unsent annotation".into()));
+    h.step();
+    assert_eq!(h.state().views[0].session.comments.composer.as_ref().unwrap().text, "unsent annotation");
+    assert!(reported.get(), "the leave warning must already be on in the frame that drew the new text");
+}
+
+#[test]
 fn selected_text_copy_action_closes_the_bar_and_keeps_the_selection() {
     let mut h = harness(|_| {});
     h.state_mut().views[0].select_text(0, 4, 8);

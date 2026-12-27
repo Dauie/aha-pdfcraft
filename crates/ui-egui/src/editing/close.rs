@@ -7,6 +7,17 @@ use pdfcraft_engine::DocId;
 use super::PdfCraftApp;
 use super::SaveTarget;
 
+/// A known close/revert intent, not a verdict that the current contents are safe to close.
+/// Stable tab keys and document IDs are resolved again after ordered writes reach app state.
+pub(crate) enum DeferredBrowserClose {
+    Tab(u64),
+    Tabs(Vec<u64>),
+    All,
+    Quit,
+    Revert(DocId),
+    Answer(CloseAnswer, bool),
+}
+
 /// Closes the root window once the app allows it; the close reaches [`PdfCraftApp::close_requested`].
 fn close_root_window(ctx: &egui::Context) {
     let _ = WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
@@ -14,9 +25,49 @@ fn close_root_window(ctx: &egui::Context) {
 }
 
 impl PdfCraftApp {
+    fn browser_write_pending(&self) -> bool {
+        self.browser_saves.as_ref().is_some_and(|queue| self.pending_save.is_some() || (queue.pending)())
+    }
+
+    pub(crate) fn defer_close_for_browser_save(&mut self, action: DeferredBrowserClose) -> bool {
+        if !self.browser_write_pending() {
+            return false;
+        }
+        self.browser_close_after_save = Some(action);
+        true
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn resume_close_after_browser_save(&mut self, ctx: &egui::Context) {
+        if self.browser_write_pending() {
+            return;
+        }
+        match self.browser_close_after_save.take() {
+            Some(DeferredBrowserClose::Tab(key)) => {
+                if let Some(i) = self.tab_with_key(key) { self.request_close_tab(ctx, i); }
+            }
+            Some(DeferredBrowserClose::Tabs(keys)) => self.close_tab_keys(ctx, keys),
+            Some(DeferredBrowserClose::All) => self.close_all(ctx),
+            Some(DeferredBrowserClose::Quit) => { self.request_quit(ctx); }
+            Some(DeferredBrowserClose::Revert(id)) => {
+                if let Some(i) = self.asking_tab(id) {
+                    self.active = Some(i);
+                    self.request_revert(ctx);
+                }
+            }
+            Some(DeferredBrowserClose::Answer(answer, all)) => self.answer_close(ctx, answer, all),
+            None => {}
+        }
+    }
+
     /// Close a tab, asking first if it has unsaved changes. A document under OCR review stays
     /// open until the review is accepted or rejected.
     pub fn request_close_tab(&mut self, ctx: &egui::Context, index: usize) {
+        if let Some(key) = self.views.get(index).map(|v| v.pane.key)
+            && self.defer_close_for_browser_save(DeferredBrowserClose::Tab(key))
+        {
+            return;
+        }
         if self.hold_close_for_ocr_review(index) {
             return;
         }
@@ -38,7 +89,7 @@ impl PdfCraftApp {
     /// File ▸ Close all: clean documents close at once; each one with unsaved changes asks.
     /// While a document is under OCR review, nothing closes: the review comes forward first.
     pub fn close_all(&mut self, ctx: &egui::Context) {
-        if self.hold_for_any_ocr_review() {
+        if self.defer_close_for_browser_save(DeferredBrowserClose::All) || self.hold_for_any_ocr_review() {
             return;
         }
         for i in (0..self.views.len()).rev() {
@@ -54,7 +105,9 @@ impl PdfCraftApp {
     // PLAN: the `file.revert` command (commands.rs, owner pdf-hub) calls this in place of the `Dialog::Revert` confirmation.
     pub fn request_revert(&mut self, ctx: &egui::Context) {
         let Some((_, id)) = self.active_ids() else { return };
-        self.begin_close(ctx, CloseScope::Revert, vec![id]);
+        if !self.defer_close_for_browser_save(DeferredBrowserClose::Revert(id)) {
+            self.begin_close(ctx, CloseScope::Revert, vec![id]);
+        }
     }
 
     /// A document whose OCR review is still open (a run, or a reading not yet accepted or
@@ -161,7 +214,7 @@ impl PdfCraftApp {
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
-        if self.hold_for_any_ocr_review() {
+        if self.defer_close_for_browser_save(DeferredBrowserClose::Quit) || self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;
         }
@@ -182,6 +235,9 @@ impl PdfCraftApp {
     /// has unsaved changes (text typed into a field counts), with the question asked; otherwise
     /// the window closes and nothing is left to recover.
     pub(crate) fn close_requested(&mut self, ctx: &egui::Context) -> CloseDecision {
+        if self.defer_close_for_browser_save(DeferredBrowserClose::Quit) {
+            return CloseDecision::Hold;
+        }
         if self.hold_for_any_ocr_review() {
             if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
                 self.close_guard = None;
@@ -212,6 +268,9 @@ impl PdfCraftApp {
 
     /// Gives the guard the user's answer for the document it asks about.
     fn answer_close(&mut self, ctx: &egui::Context, answer: CloseAnswer, all: bool) {
+        if answer != CloseAnswer::Cancel && self.defer_close_for_browser_save(DeferredBrowserClose::Answer(answer, all)) {
+            return;
+        }
         let Some(scope) = self.close_guard.as_ref().map(|g| g.scope()) else { return };
         // Quitting closes the unsaved tabs one by one (and brings each forward to save it):
         // remember what was open, and which tab was active, before the first one goes (#442).
@@ -374,7 +433,7 @@ impl PdfCraftApp {
     /// accepted or rejected. The browser's reload warning and the embedding page (`host_dirty`)
     /// both hear this.
     pub(crate) fn work_at_risk(&self) -> bool {
-        self.first_dirty().is_some() || self.ocr_review_index().is_some()
+        self.browser_write_pending() || self.first_dirty().is_some() || self.ocr_review_index().is_some()
     }
 }
 

@@ -191,7 +191,10 @@ impl PdfCraftApp {
 
     /// Close tabs identified by `keys`: clean tabs go through `request_close_tab`, and
     /// dirty tabs are queued in strip order for `begin_close`.
-    fn close_tab_keys(&mut self, ctx: &egui::Context, keys: Vec<u64>) {
+    pub(crate) fn close_tab_keys(&mut self, ctx: &egui::Context, keys: Vec<u64>) {
+        if self.browser_saves.is_some() && self.defer_close_for_browser_save(crate::editing::close::DeferredBrowserClose::Tabs(keys.clone())) {
+            return;
+        }
         for &key in keys.iter().rev() {
             let Some(i) = self.tab_with_key(key) else { continue };
             if !self.asks_before_closing(i) {

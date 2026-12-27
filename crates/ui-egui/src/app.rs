@@ -430,6 +430,9 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             save_flow: Default::default(),
             pending_save: None,
+            browser_saves: None,
+            browser_close_after_save: None,
+            browser_save_invalidated: Default::default(),
             pinned: Default::default(),
             pinned_tools: Vec::new(),
             script_messages: std::collections::VecDeque::new(),
@@ -855,6 +858,9 @@ impl eframe::App for PdfCraftApp {
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(&ctx, |app| app.ui_unguarded(ui)));
         self.settle_agent_input(&ctx);
+        // Text fields can gain unsaved work in the draw pass. Do not leave the browser's
+        // beforeunload decision at the pre-draw value until the next animation frame.
+        self.publish_leave_warning();
         self.end_ui();
         if !self.frame_panicked
             && let Some(start) = self.startup_time.take()
@@ -865,6 +871,18 @@ impl eframe::App for PdfCraftApp {
 }
 
 impl PdfCraftApp {
+    fn publish_leave_warning(&mut self) {
+        if cfg!(target_arch = "wasm32") || self.host_dirty.is_some() {
+            // An OCR review not yet accepted or rejected is work the page would lose, too.
+            let dirty = self.work_at_risk();
+            if let Some(report) = self.host_dirty.as_mut() {
+                report(dirty);
+            }
+            #[cfg(target_arch = "wasm32")]
+            craft::quit::web::hold_leave(dirty);
+        }
+    }
+
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
@@ -907,16 +925,7 @@ impl PdfCraftApp {
         // Reload documents whose files a build rewrote (#431).
         #[cfg(not(target_arch = "wasm32"))]
         self.watch_files(ctx);
-        if self.host_dirty.is_some() {
-            // An OCR review not yet accepted or rejected is work the page would lose, too.
-            let dirty = self.work_at_risk();
-            if let Some(report) = self.host_dirty.as_mut() {
-                report(dirty);
-            }
-        }
-        // The browser asks before a reload or a tab close loses that work.
-        #[cfg(target_arch = "wasm32")]
-        craft::quit::web::hold_leave(self.work_at_risk());
+        self.publish_leave_warning();
         self.poll_print();
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.
