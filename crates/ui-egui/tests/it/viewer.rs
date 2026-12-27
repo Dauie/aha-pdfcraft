@@ -651,6 +651,50 @@ fn type_page_input(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
     h.run_steps(2);
 }
 
+#[test]
+fn native_tab_return_and_end_navigate_the_current_document_without_waiting() {
+    use egui::{Event, Key, Modifiers, PointerButton};
+
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.set_option("zoom", "50").unwrap();
+    h.run_steps(3);
+    focus_page_input(&mut h);
+    // The eframe harness invokes the real raw-input hook for each of these single frames.
+    let tap = |h: &mut Harness<'_, PdfCraftApp>, key, modifiers| {
+        h.input_mut().events.extend([
+            Event::ModifiersChanged(modifiers),
+            Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers },
+            Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers },
+            Event::ModifiersChanged(Modifiers::NONE),
+        ]);
+        h.step();
+    };
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(!page_input_focused(&h), "Tab leaves the current-page editor");
+    tap(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(page_input_focused(&h), "Shift+Tab returns immediately");
+
+    type_page_input(&mut h, "2");
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().views[0].current(), 1, "Return submits the typed page");
+
+    let view = &h.state().views[0];
+    let area = view.viewport_rect();
+    let pages = view.visible_page_rects();
+    let at = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
+        .into_iter()
+        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
+        .expect("a blank point beside the page");
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.extend([Event::PointerMoved(at), button(true), button(false)]);
+    h.step();
+    assert!(!page_input_focused(&h), "the click returns focus to the reader");
+    tap(&mut h, Key::End, Modifiers::NONE);
+    h.step();
+    assert_eq!(h.state().views[0].current(), 4, "End reaches the last page of the active PDF");
+}
+
 fn restart_page_labels(h: &mut Harness<'static, PdfCraftApp>) {
     use pdfcraft_engine::{Edit, LabelStyle};
     let session = std::mem::take(&mut h.state_mut().session);
