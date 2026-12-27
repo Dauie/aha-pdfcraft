@@ -7,9 +7,9 @@
     <meta name="apple-mobile-web-app-title" content="Aha Imprint">
     <title>Aha Imprint</title>
     <link data-trunk rel="icon" type="image/svg+xml" href="../../assets/app-icon/pdfcraft.svg" />
-    <link data-trunk rel="rust" data-cargo-profile="web-release" data-wasm-opt="z" />
+    <link data-trunk rel="rust" data-cargo-profile="web-release" data-wasm-opt="z" data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-call-indirect-overlong --enable-multivalue --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-sign-ext --enable-simd" />
     <!-- Recognises text off the page's thread (crates/ui-egui/src/workflows/ocr_web.rs). -->
-    <link data-trunk rel="rust" href="../pdfcraft-ocr-worker/Cargo.toml" data-type="worker" data-loader-shim data-bindgen-target="web" data-wasm-opt="3" />
+    <link data-trunk rel="rust" href="../pdfcraft-ocr-worker/Cargo.toml" data-type="worker" data-loader-shim data-bindgen-target="web" data-wasm-opt="3" data-wasm-opt-params="--enable-bulk-memory --enable-bulk-memory-opt --enable-call-indirect-overlong --enable-multivalue --enable-mutable-globals --enable-nontrapping-float-to-int --enable-reference-types --enable-sign-ext --enable-simd" />
     <link data-trunk rel="copy-file" href="editor.css">
     <link rel="stylesheet" href="./editor.css">
     <!-- aha-store-styles -->
