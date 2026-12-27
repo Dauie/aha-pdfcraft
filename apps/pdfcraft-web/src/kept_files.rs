@@ -1,6 +1,7 @@
 //! The standalone page serializes browser writes by physical file. Exporting a copy joins the
 //! same queue as a document save, but never takes ownership of the picked destination.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -15,6 +16,7 @@ struct Save {
     id: PickId,
     request: PickRequest,
     answer: Option<Picked>,
+    forgotten: bool,
 }
 
 /// The browser's files, with the chosen file of each document.
@@ -22,13 +24,14 @@ pub struct KeptFiles {
     inner: Arc<BrowserFiles>,
     saves: Arc<Mutex<Vec<Save>>>,
     completed: Arc<Mutex<Vec<CompletedBrowserSave>>>,
+    safe_names: Arc<Mutex<HashMap<u64, (String, String)>>>,  // (chosen name, next suggestion)
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl KeptFiles {
     /// `wake` runs when a save has ended, for the pass that takes its answer.
     pub fn new(inner: Arc<BrowserFiles>, wake: impl Fn() + Send + Sync + 'static) -> Self {
-        Self { inner, saves: Arc::default(), completed: Arc::default(), wake: Arc::new(wake) }
+        Self { inner, saves: Arc::default(), completed: Arc::default(), safe_names: Arc::default(), wake: Arc::new(wake) }
     }
 
     pub fn take_completed(&self) -> Vec<CompletedBrowserSave> {
@@ -70,8 +73,18 @@ impl Files for KeptFiles {
     }
 
     fn forget(&self, id: PickId) {
-        lock(&self.saves).retain(|save| save.id != id);
+        let mut saves = lock(&self.saves);
+        if let Some(at) = saves.iter().position(|save| save.id == id) {
+            if saves[at].answer.is_some() {
+                saves.remove(at);
+            } else {
+                // Forgetting the answer doesn't cancel a write or unguard its destination.
+                saves[at].forgotten = true;
+            }
+        }
+        drop(saves);
         self.inner.forget(id);
+        (self.wake)();
     }
 
     fn pending_pick(&self) -> Option<PendingPick> {
@@ -93,9 +106,17 @@ impl Files for KeptFiles {
     }
 
     fn save(&self, request: PickRequest, bytes: Vec<u8>) -> PickId {
-        let name = request.file_name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| "Document.pdf".into());
+        let mut name = request.file_name.clone().filter(|name| !name.is_empty()).unwrap_or_else(|| "Document.pdf".into());
+        let document = request.purpose.strip_prefix(DOCUMENT_SAVE_PURPOSE).and_then(|key| key.parse().ok());
+        // A file with the wrong extension was written but never becomes a reusable handle.
+        // The UI shows its actual name; the picker's next default keeps the correct extension.
+        if let Some((chosen, suggestion)) = document.and_then(|d| lock(&self.safe_names).get(&d).cloned())
+            && name == format!("{chosen}.pdf")
+        {
+            name = suggestion;
+        }
         let mode = if request.save_as { SaveMode::SaveAs } else { SaveMode::Save };
-        let intent = match request.purpose.strip_prefix(DOCUMENT_SAVE_PURPOSE).and_then(|key| key.parse().ok()) {
+        let intent = match document {
             Some(document) => Intent::Save { document, mode, download_baseline: DownloadBaseline::Handoff },
             None => Intent::Copy,
         };
@@ -103,16 +124,26 @@ impl Files for KeptFiles {
         let kind = request.filters.first().map_or_else(|| "File".into(), |f| f.name.clone());
         let id = self.inner.pick(PickRequest::folder("imprint-kept-save"));
         self.inner.forget(id);
-        lock(&self.saves).push(Save { id, request, answer: None });
-        let (inner, saves, completed, wake) = (self.inner.clone(), self.saves.clone(), self.completed.clone(), self.wake.clone());
+        lock(&self.saves).push(Save { id, request, answer: None, forgotten: false });
+        let (inner, saves, completed, safe_names, wake) = (self.inner.clone(), self.saves.clone(), self.completed.clone(), self.safe_names.clone(), self.wake.clone());
         browser_write_queue::submit(
             Request { ticket: id, intent, destination: Destination::Pick, name, kind, bytes },
             move |name, bytes| inner.write(Path::new(name), bytes, WriteIntent::Save).map(|_| ()).map_err(|error| error.to_string()),
             move |ticket, outcome| {
                 let mut event = CompletedBrowserSave { ticket, displaced: None };
                 let answer = match outcome {
-                    Outcome::File { name, displaced, .. } => {
+                    Outcome::File { name, suggested_name, displaced } => {
                         event.displaced = displaced;
+                        let mut names = lock(&safe_names);
+                        if let Some(displaced) = displaced {
+                            names.remove(&displaced);
+                        }
+                        if let Some(document) = document {
+                            names.remove(&document);
+                            if let Some(suggestion) = suggested_name {
+                                names.insert(document, (name.clone(), suggestion));
+                            }
+                        }
                         Picked::Saved { path: name.into(), file_type: None }
                     }
                     Outcome::Cancelled => Picked::Cancelled,
@@ -123,11 +154,17 @@ impl Files for KeptFiles {
                     }),
                     Outcome::Downloaded(name) => Picked::Downloaded(name),
                 };
-                if let Some(save) = lock(&saves).iter_mut().find(|save| save.id == ticket) {
-                    save.answer = Some(answer);
-                }
                 // A caller forgetting the picker doesn't undo a write that displaced a file.
                 lock(&completed).push(event);
+                let mut saves = lock(&saves);
+                if let Some(at) = saves.iter().position(|save| save.id == ticket) {
+                    if saves[at].forgotten {
+                        saves.remove(at);
+                    } else {
+                        saves[at].answer = Some(answer);
+                    }
+                }
+                drop(saves);
                 wake();
             },
         );

@@ -3,7 +3,9 @@ use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft::dialogs::save::{SaveDocument, SaveStep};
-use craft::host::{FileFilter, WriteIntent};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::host::FileFilter;
+use craft::host::WriteIntent;
 #[cfg(any(target_arch = "wasm32", test))]
 use craft::host::PickRequest;
 #[cfg(target_arch = "wasm32")]
@@ -321,6 +323,7 @@ impl PdfCraftApp {
     /// The browser's save picker answered: where the bytes went, a failure or a cancel.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn save_flow_pass(&mut self, ctx: &egui::Context) {
+        let mut then = None;
         if let Some(queue) = self.browser_saves.as_mut() {
             // Apply displacement and saved snapshots in completion order, even when several
             // writes finish before the UI wakes. A later export can overwrite an earlier Save.
@@ -328,22 +331,28 @@ impl PdfCraftApp {
                 if let Some(id) = event.displaced.map(DocId).filter(|id| self.session.get(*id).is_some()) {
                     self.browser_save_invalidated.insert(id);
                 }
-                self.finish_browser_save(ctx, event.ticket);
+                if let Some(after) = self.finish_browser_save(ctx, event.ticket) {
+                    then = Some(after);
+                }
             }
-            self.resume_close_after_browser_save(ctx);
         } else if let Some(ticket) = self.pending_save.as_ref().and_then(|p| p.browser.as_ref()).map(|b| b.ticket) {
-            self.finish_browser_save(ctx, ticket);
+            then = self.finish_browser_save(ctx, ticket);
         }
+        // In particular, the close continuation must see every displacement in this batch.
+        if let Some(then) = then {
+            then(self, ctx);
+        }
+        self.resume_close_after_browser_save(ctx);
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn finish_browser_save(&mut self, ctx: &egui::Context, ticket: PickId) {
-        if !self.pending_save.as_ref().and_then(|p| p.browser.as_ref()).is_some_and(|b| b.ticket == ticket) {
-            return; // An export has its own picker consumer.
+    fn finish_browser_save(&mut self, ctx: &egui::Context, ticket: PickId) -> Option<SaveThen> {
+        if self.pending_save.as_ref()?.browser.as_ref()?.ticket != ticket {
+            return None; // An export has its own picker consumer.
         }
-        let Some(picked) = self.host.files().take_answer(ticket) else { return };
-        let Some(mut pending) = self.pending_save.take() else { return };
-        let Some(browser) = pending.browser.take() else { return };
+        let picked = self.host.files().take_answer(ticket)?;
+        let mut pending = self.pending_save.take()?;
+        let browser = pending.browser.take()?;
         let id = pending.key;
         let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
         let saved = match picked {
@@ -370,10 +379,7 @@ impl PdfCraftApp {
             // Open answers never come to a save.
             Picked::Cancelled | Picked::Unavailable(_) | Picked::Paths(_) | Picked::Contents(_) => false,
         };
-        let then = if saved { pending.after.take() } else { pending.failed.take() };
-        if let Some(then) = then {
-            then(self, ctx);
-        }
+        if saved { pending.after.take() } else { pending.failed.take() }
     }
 
     /// A successful write can contain an older snapshot. Undo must never make that older file
