@@ -102,7 +102,7 @@ fn built_version() -> &'static str {
 }
 
 fn nightly_version_line() -> String {
-    format!("Aha Imprint {} (nightly-v1)", built_version())
+    format!("PdfCraft {} (nightly-v1)", built_version())
 }
 
 fn initialize_nightly_process_identity() -> Result<(), String> {
@@ -1252,7 +1252,7 @@ mod nightly_bootstrap_tests {
         assert_eq!(app_title(), "Aha Imprint");
         assert_eq!(app_icon_png(), APP_ICON_PNG);
         assert!(!built_version().is_empty());
-        assert_eq!(nightly_version_line(), format!("Aha Imprint {} (nightly-v1)", built_version()));
+        assert_eq!(nightly_version_line(), format!("PdfCraft {} (nightly-v1)", built_version()));
         assert!(initialize_nightly_process_identity().is_ok());
     }
 
