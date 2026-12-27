@@ -410,7 +410,7 @@ impl PdfCraftApp {
     /// asked about by its last tab only (another tab of it keeps them open); typing a tab holds
     /// of its own, by that tab.
     pub(crate) fn asks_before_closing(&self, index: usize) -> bool {
-        if self.has_twin(index) { self.has_unsaved_typing(index) } else { self.has_unsaved_work(index) }
+        if self.has_twin(index) { self.has_unsaved_typing(index) || self.has_unposted_review_text(index) } else { self.has_unsaved_work(index) }
     }
 
     /// The tab that comes forward when the active tab closes (it was at `index`, in `place`, and

@@ -4887,6 +4887,68 @@ fn a_pop_ups_unsaved_work_follows_its_comment_or_is_dropped() {
     assert!(!shows(&h, "First again"), "the unsaved text is dropped");
 }
 
+#[test]
+fn closing_the_document_asks_about_unposted_popup_reply_and_panel_text() {
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
+
+    let asks_without_posting = |h: &mut Harness<'static, PdfCraftApp>, entry: &str| {
+        let id = h.state().views[0].id;
+        let before: Vec<_> = comments(h).into_iter().map(|a| (a.index, a.contents)).collect();
+        assert!(!h.state().session.get(id).unwrap().dirty, "{entry}: only the draft is unsaved");
+        let ctx = h.ctx.clone();
+        h.state_mut().request_close_tab(&ctx, 0);
+        assert_eq!(h.state().views.len(), 1, "{entry}: the draft keeps its tab open");
+        assert!(h.state().dialogs.is_open::<HostedUnsavedChangesDialog>(), "{entry}: close asks first");
+        let after: Vec<_> = comments(h).into_iter().map(|a| (a.index, a.contents)).collect();
+        assert_eq!(after, before, "{entry}: asking did not post the draft");
+    };
+
+    let mut popup = harness_with_bytes(BLUE_NOTE_WITH_OPEN_POP_UP.to_vec(), |_| {});
+    let at = popup.query_all_by(|n| shows_text(n, "A note")).next().expect("the pop-up's editor").rect().right_center() - egui::vec2(4.0, 0.0);
+    click(&mut popup, at);
+    popup.event(egui::Event::Text(" draft".into()));
+    popup.run_steps(1);
+    assert!(popup.query_all_by(|n| shows_text(n, "A note draft")).next().is_some());
+    asks_without_posting(&mut popup, "pop-up edit");
+
+    let mut reply = harness_with_bytes(BLUE_NOTE_WITH_OPEN_POP_UP.to_vec(), |_| {});
+    reply.get_by_role_and_label(Role::Button, "Reply").click();
+    reply.run_steps(2);
+    field(&reply, "Reply").click();
+    reply.run_steps(1);
+    field(&reply, "Reply").type_text("unposted answer");
+    reply.run_steps(1);
+    assert_eq!(field(&reply, "Reply").value().as_deref(), Some("unposted answer"));
+    asks_without_posting(&mut reply, "pop-up reply");
+
+    let mut panel = harness(|app| app.set_option(&egui::Context::default(), "panel", "comments").unwrap());
+    field(&panel, "Add a comment").click();
+    panel.run_steps(2);
+    field(&panel, "Add a comment").type_text("unposted panel note");
+    panel.run_steps(1);
+    assert_eq!(panel.state().views[0].session.comments.panel.new_comment, "unposted panel note");
+    asks_without_posting(&mut panel, "Comments panel");
+}
+
+#[test]
+fn an_open_empty_popup_reply_conservatively_asks_before_closing() {
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
+
+    let mut h = harness_with_bytes(BLUE_NOTE_WITH_OPEN_POP_UP.to_vec(), |_| {});
+    assert!(h.state().first_dirty().is_none(), "an untouched open note alone isn't unsaved");
+    let before = comments(&h).len();
+    h.get_by_role_and_label(Role::Button, "Reply").click();
+    h.run_steps(2);
+    assert!(field(&h, "Reply").value().unwrap_or_default().is_empty());
+    let id = h.state().views[0].id;
+    assert!(!h.state().session.get(id).unwrap().dirty);
+    let ctx = h.ctx.clone();
+    h.state_mut().request_close_tab(&ctx, 0);
+    assert!(h.state().dialogs.is_open::<HostedUnsavedChangesDialog>());
+    assert_eq!(h.state().views.len(), 1);
+    assert_eq!(comments(&h).len(), before, "an empty reply isn't posted");
+}
+
 /// #2137 review: text typed into a pop-up and not yet saved is saved when × closes the window:
 /// the click takes the focus from the box and closes it in one frame, one undo step for both.
 #[test]

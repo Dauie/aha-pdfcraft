@@ -16,6 +16,7 @@ pub(crate) enum DeferredBrowserClose {
     Quit,
     Revert(DocId),
     Answer(CloseAnswer, bool),
+    Saved(DocId),
 }
 
 /// Closes the root window once the app allows it; the close reaches [`PdfCraftApp::close_requested`].
@@ -56,6 +57,7 @@ impl PdfCraftApp {
                 }
             }
             Some(DeferredBrowserClose::Answer(answer, all)) => self.answer_close(ctx, answer, all),
+            Some(DeferredBrowserClose::Saved(id)) => self.guard_saved(ctx, id),
             None => {}
         }
     }
@@ -154,6 +156,11 @@ impl PdfCraftApp {
                     view.session.forms.scroll_commit = None;
                     view.session.forms.refused_off_screen = None;
                     view.session.comments.composer = None;
+                    view.session.comments.closed_composer = None;
+                    view.session.comments.popup_drafts.clear();
+                    view.session.comments.panel.new_comment.clear();
+                    view.session.comments.panel.reply.clear();
+                    view.session.comments.panel.editing = None;
                 }
                 if let Some(i) = self.active
                     && let Some(d) = self.session.get(id)
@@ -380,17 +387,25 @@ impl PdfCraftApp {
     /// An OCR review started meanwhile holds the close as it holds a new one.
     fn guard_saved(&mut self, ctx: &egui::Context, doc: DocId) {
         let current = self.close_guard.as_ref().and_then(|g| g.current()) == Some(&doc);
+        if !current || self.defer_close_for_browser_save(DeferredBrowserClose::Saved(doc)) {
+            return;
+        }
         if let Some(i) = self.asking_tab(doc) {
+            if self.has_unposted_review_text(i) {
+                self.notify_tr("Post or discard the comment draft before closing.");
+                self.end_close_guard(ctx, false);
+                return;
+            }
+            if self.browser_save_invalidated.contains(&doc) {
+                self.end_close_guard(ctx, false);
+                self.request_close_tab(ctx, i);
+                return;
+            }
             if self.hold_close_for_ocr_review(i) {
-                if current {
-                    self.end_close_guard(ctx, false);
-                }
+                self.end_close_guard(ctx, false);
                 return;
             }
             self.close_tab(i);
-        }
-        if !current {
-            return;
         }
         let Some(step) = self.close_guard.as_mut().map(|g| g.saved()) else { return };
         self.run_guard_step(ctx, step);

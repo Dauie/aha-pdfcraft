@@ -1869,6 +1869,7 @@ impl PdfCraftApp {
             doc.dirty
         };
         dirty || self.browser_save_invalidated.contains(&v.id) || self.has_unsaved_typing(index)
+            || self.has_unposted_review_text(index)
     }
 
     /// Whether tab `index` holds work of its own that isn't in its document yet: form typing not
@@ -1885,6 +1886,15 @@ impl PdfCraftApp {
             || new_text_typed(v)
             || v.session.line_editor.as_ref().map_or_else(|| false, |ed| ed.has_unsaved_text())
             || crate::comments::unposted_comment(v, &doc.info).is_some()
+    }
+
+    /// Drafts that ordinary Save intentionally doesn't post, but closing must not throw away.
+    pub(super) fn has_unposted_review_text(&self, index: usize) -> bool {
+        let Some(v) = self.views.get(index) else { return false };
+        // The shared type keeps text, open reply boxes and transient placement together. Treat
+        // any non-default state as at risk rather than dismiss a draft we can't inspect directly.
+        v.session.comments.popup_drafts.values().any(|drafts| drafts != &Default::default())
+            || self.session.get(v.id).is_some_and(|doc| crate::panels::comments_panel::has_unposted_text(v, doc, &self.comment_prefs))
     }
 }
 
