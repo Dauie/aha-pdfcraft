@@ -293,6 +293,78 @@ fn split_again_or_closing_a_panes_last_tab_ends_split_view() {
     assert!(h.state().session.get(id).unwrap().dirty, "the document and its edit are still open");
 }
 
+fn with_split_twins() -> Harness<'static, PdfCraftApp> {
+    let mut h = harness(&["a.pdf"]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(3);
+    assert_eq!(places(&h), [Place::Main, Place::Second]);
+    h
+}
+
+fn request_window_close(h: &mut Harness<'static, PdfCraftApp>) {
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.run_steps(3);
+}
+
+#[test]
+fn cancelling_quit_preserves_an_inactive_twins_unposted_comment() {
+    let mut h = with_split_twins();
+    let second_key = h.state().views[1].view_key();
+    h.state_mut().views[1].session.comments.panel.new_comment = "Second-pane draft".into();
+    h.state_mut().active = Some(0);
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
+
+    request_window_close(&mut h);
+    h.get_by_role_and_label(Role::Button, &dont_save());
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, &dont_save()).is_none());
+    assert_eq!(places(&h), [Place::Main, Place::Second]);
+    assert_eq!(h.state().views[1].view_key(), second_key);
+    assert_eq!(h.state().views[1].session.comments.panel.new_comment, "Second-pane draft");
+}
+
+#[test]
+fn quit_discard_in_one_pane_does_not_discard_another_panes_draft() {
+    let mut h = with_split_twins();
+    let first_key = h.state().views[0].view_key();
+    h.state_mut().views[0].session.comments.panel.new_comment = "First draft".into();
+    h.state_mut().views[1].session.comments.panel.new_comment = "Second draft".into();
+    assert_eq!(h.state().active, Some(1));
+
+    request_window_close(&mut h);
+    h.get_by_role_and_label(Role::Button, &dont_save()).click();
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 1);
+    assert_eq!(h.state().views[0].view_key(), first_key);
+    h.get_by_role_and_label(Role::Button, "Cancel").click();
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Button, &dont_save()).is_none());
+    assert_eq!(h.state().views[0].session.comments.panel.new_comment, "First draft");
+}
+
+#[test]
+fn ending_the_split_or_dragging_onto_a_twin_keeps_unposted_work() {
+    let mut h = with_split_twins();
+    let second_key = h.state().views[1].view_key();
+    h.state_mut().views[1].session.comments.panel.reply = "Unposted reply".into();
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Backslash);
+    h.run_steps(3);
+    assert!(h.state().panes.split.is_some());
+    assert_eq!(places(&h), [Place::Main, Place::Second]);
+
+    assert_eq!(h.state_mut().move_tab_to(1, Place::Main), None);
+    h.run_steps(3);
+    assert_eq!(places(&h), [Place::Main, Place::Second]);
+    assert_eq!(h.state().views[1].view_key(), second_key);
+    assert_eq!(h.state().views[1].session.comments.panel.reply, "Unposted reply");
+
+    h.state_mut().views[1].session.comments.panel.reply.clear();
+    assert_eq!(h.state_mut().move_tab_to(1, Place::Main), Some(0), "a clean twin still merges");
+    h.run_steps(3);
+    assert_eq!(places(&h), [Place::Main]);
+}
+
 #[test]
 fn the_pane_last_clicked_is_the_one_menus_and_keys_act_on() {
     // left.pdf, opened last, is the tab shown; right.pdf goes to the second pane.

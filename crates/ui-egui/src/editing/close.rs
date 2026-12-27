@@ -206,6 +206,30 @@ impl PdfCraftApp {
         self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).or_else(|| self.views.iter().position(|v| v.id == id))
     }
 
+    fn view_with_local_work(&self, doc: DocId) -> Option<usize> {
+        self.active.filter(|&i| self.views.get(i).is_some_and(|v| v.id == doc) && self.has_view_local_work(i))
+            .or_else(|| self.views.iter().enumerate().position(|(i, v)| v.id == doc && self.has_view_local_work(i)))
+    }
+
+    /// Quit is document-wide, but the dirty view may not be the active one. A single-tab Close
+    /// still targets the view it asked about, not its twin.
+    fn guard_tab(&self, doc: DocId) -> Option<usize> {
+        if self.quitting() && let Some(i) = self.view_with_local_work(doc) {
+            return Some(i);
+        }
+        self.asking_tab(doc)
+    }
+
+    /// Close the remaining views only once their shared document and all view-local work have
+    /// been dealt with. Only Quit has permission to close the whole document this way.
+    fn close_quit_document(&mut self, doc: DocId) {
+        for i in (0..self.views.len()).rev() {
+            if self.views[i].id == doc {
+                self.close_tab(i);
+            }
+        }
+    }
+
     /// Starts the unsaved-changes question for `docs` under `scope`. A newer operation replaces
     /// one still asking; a quit it replaces is called off.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
@@ -308,6 +332,15 @@ impl PdfCraftApp {
                         self.end_close_guard(ctx, false);
                         return;
                     }
+                    if self.quitting() {
+                        if self.view_with_local_work(doc).is_some() {
+                            // That answer was for one view. Ask again before discarding work
+                            // held in another view of the same document.
+                            self.ask_close(ctx, doc);
+                            return;
+                        }
+                        self.close_quit_document(doc);
+                    }
                     let Some(guard) = self.close_guard.as_mut() else { return };
                     step = guard.discarded();
                 }
@@ -327,7 +360,7 @@ impl PdfCraftApp {
     /// means meanwhile, is answered as discarded: there is nothing to ask.
     fn ask_close(&mut self, ctx: &egui::Context, doc: DocId) {
         let Some(scope) = self.close_guard.as_ref().map(|g| g.scope()) else { return };
-        let asks = self.asking_tab(doc).is_some_and(|i| scope == CloseScope::Revert || self.has_unsaved_work(i));
+        let asks = self.guard_tab(doc).is_some_and(|i| scope == CloseScope::Revert || self.has_unsaved_work(i));
         if !asks {
             self.answer_close(ctx, CloseAnswer::DontSave, false);
             return;
@@ -354,7 +387,7 @@ impl PdfCraftApp {
     /// Saves `doc`, then lets the guard go on. The save may finish on a later frame (the user
     /// choosing where); a failed or cancelled one ends the whole operation.
     fn save_for_guard(&mut self, ctx: &egui::Context, doc: DocId) {
-        let Some(index) = self.asking_tab(doc) else {
+        let Some(index) = self.guard_tab(doc) else {
             if let Some(step) = self.close_guard.as_mut().map(|g| g.saved()) {
                 self.run_guard_step(ctx, step);
             }
@@ -390,12 +423,14 @@ impl PdfCraftApp {
         if !current || self.defer_close_for_browser_save(DeferredBrowserClose::Saved(doc)) {
             return;
         }
+        let quitting = self.quitting();
+        let held = if quitting { self.view_with_local_work(doc) } else { self.asking_tab(doc).filter(|&i| self.has_unposted_review_text(i)) };
+        if let Some(i) = held {
+            self.keep_view_with_work(i);
+            self.end_close_guard(ctx, false);
+            return;
+        }
         if let Some(i) = self.asking_tab(doc) {
-            if self.has_unposted_review_text(i) {
-                self.notify_tr("Post or discard the comment draft before closing.");
-                self.end_close_guard(ctx, false);
-                return;
-            }
             if self.browser_save_invalidated.contains(&doc) {
                 self.end_close_guard(ctx, false);
                 self.request_close_tab(ctx, i);
@@ -405,7 +440,11 @@ impl PdfCraftApp {
                 self.end_close_guard(ctx, false);
                 return;
             }
-            self.close_tab(i);
+            if quitting {
+                self.close_quit_document(doc);
+            } else {
+                self.close_tab(i);
+            }
         }
         let Some(step) = self.close_guard.as_mut().map(|g| g.saved()) else { return };
         self.run_guard_step(ctx, step);
@@ -414,7 +453,7 @@ impl PdfCraftApp {
     /// Closes `doc`'s tab without saving (a revert keeps the tab and goes back to the saved file).
     /// Whether an OCR review held it.
     fn discard_for_guard(&mut self, ctx: &egui::Context, doc: DocId) -> bool {
-        let Some(index) = self.asking_tab(doc) else { return false };
+        let Some(index) = self.guard_tab(doc) else { return false };
         if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Revert) {
             self.active = Some(index);
             self.revert_active(ctx);
