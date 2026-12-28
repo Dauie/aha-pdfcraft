@@ -1320,7 +1320,7 @@ fn sticky_note_composer_posts_and_returns_to_select() {
 }
 
 /// The text in the open comment card.
-fn draft(h: &Harness<'static, PdfCraftApp>) -> Option<&str> {
+fn draft<'a>(h: &'a Harness<'static, PdfCraftApp>) -> Option<&'a str> {
     h.state().views[0].session.comments.composer.as_ref().map(|c| c.text.as_str())
 }
 
@@ -1369,7 +1369,7 @@ fn saving_posts_the_comment_being_typed() {
     assert_eq!(draft(&h), None, "posted");
     assert_eq!(comments(&h).iter().map(|c| c.contents.as_deref()).collect::<Vec<_>>(), [Some("Draft")]);
     let mut session = pdfcraft_engine::Session::new();
-    let saved = session.open("saved.pdf", None, std::fs::read(&path).unwrap(), None).unwrap();
+    let saved = session.open("saved.pdf", None, std::fs::read(&path).unwrap().into(), None).unwrap();
     let _ = std::fs::remove_file(&path);
     let saved = session.get(saved).unwrap();
     assert!(saved.info.annotations.iter().any(|a| a.contents.as_deref() == Some("Draft")), "it is in the file");
