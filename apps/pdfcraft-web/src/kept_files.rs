@@ -52,10 +52,6 @@ impl Files for KeptFiles {
         self.inner.pick(request)
     }
 
-    fn pick_with_read_limit(&self, request: PickRequest, limit: usize) -> PickId {
-        self.inner.pick_with_read_limit(request, limit)
-    }
-
     fn take_handles(&self, id: PickId) -> Option<Vec<FileHandle>> {
         self.inner.take_handles(id)
     }

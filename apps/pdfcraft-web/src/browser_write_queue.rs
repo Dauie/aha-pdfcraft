@@ -239,8 +239,8 @@ fn written_names(intent: Intent, requested: String, chosen: String) -> (String, 
 mod browser {
     use super::*;
     use std::{cell::RefCell, rc::Rc};
+    use eframe::wasm_bindgen::{JsCast, JsValue};
     use js_sys::{Array, Function, Object, Promise, Reflect, Uint8Array};
-    use wasm_bindgen::{JsCast, JsValue};
     use wasm_bindgen_futures::{JsFuture, future_to_promise};
 
     thread_local! {
