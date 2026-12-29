@@ -1,8 +1,17 @@
 use super::bridge::new_comment;
 use super::geometry::{drawn_text_box_rect, page_rotation, text_box_rect};
-use super::state::{Composer, ComposerKind, PageCx};
+use super::state::{ComposerKind, PageCx};
 use super::{CommentPrefs, CommentTool, DocInfo, DocView, Edit, LineEnding, Markup, NoteIcon, Rect, Shape};
-use craft::review::ui::thread::{CommentComposer, ComposerClose, ComposerDraft};
+use craft::review::ui::Avatar;
+use craft::ui::buttons::Button;
+use craft::ui::contract::overlay::{Dismiss, Outside};
+use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _, clicked};
+use craft::ui::display::{Shade, Text};
+use craft::ui::layout_components::{Row, Stack};
+use craft::ui::popover::Popover;
+use craft::ui::runtime::{focus::Initial, overlay::CloseReason};
+use craft::ui::style::TypeRole;
+use craft::ui::text::TextField;
 
 /// The floating composer card (new note, new text box, edit). Returns the edit to apply.
 pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, prefs: &CommentPrefs) -> Option<Edit> {
@@ -45,33 +54,51 @@ pub(crate) fn composer(ui: &mut egui::Ui, view: &mut DocView, info: &DocInfo, pr
         ComposerKind::Replace => tl!("Replacement text"),
         _ => tl!("Add a comment"),
     };
-    let draft = match c.kind {
-        ComposerKind::Edit(_) if typewriter_edit => ComposerDraft::EditVerbatim,
-        ComposerKind::Edit(_) => ComposerDraft::Edit,
-        _ => ComposerDraft::New,
-    };
-    // The card empties its text when it closes, for whatever reason.
-    let typed = c.text.clone();
-    let output = CommentComposer::new(anchor, &mut c.text)
-        .header(tl!(title), &prefs.author)
-        .hint(hint)
-        .draft_kind(draft)
-        .close(ComposerClose::OnPostOrCancel)
-        // The card keeps one size, so its Post button stays inside it near the bottom of the page.
-        .fixed_rows()
-        .show(ui);
-    if output.cancelled {
-        // A shortcut closes the card too, and must not throw the comment away.
-        let comments = &mut view.session.comments;
-        let closed = comments.composer.take().map(|c| Composer { text: typed, ..c }).filter(|c| !c.text.trim().is_empty());
-        if comments.command_frames > 0 {
-            comments.composer = closed;
-        } else {
-            comments.closed_composer = closed;
-        }
-        return None;
+    let anchor = anchor?;
+    let title = tl!(title);
+    let editing = matches!(c.kind, ComposerKind::Edit(_));
+    let mut open = true;
+    let mut discard = false;
+    let mut post = None;
+    // Unlike a transient popup, this card owns unsaved document work. A command (such as
+    // Zoom) may move its anchor, but may not dismiss it or clear its text.
+    let shown = Popover::new(title, Bind::bound(&mut open))
+        .at_point(anchor)
+        .initial_focus(Initial::Default)
+        .overlay(|overlay| overlay.dismiss(Dismiss::new().outside(Outside::Keep).commands(false)))
+        .show(ui, |ui, _| {
+            Stack::new().show(ui, |ui, _| {
+                Row::new().fill_width().show(ui, |ui, _| {
+                    let _ = Avatar::new(prefs.author.as_str()).show(ui);
+                    Stack::new().fill_width().show(ui, |ui, _| {
+                        Text::new(title).role(TypeRole::BodyStrong).show(ui);
+                        Text::new(prefs.author.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+                    });
+                });
+                let field = TextField::new(hint, Bind::bound(&mut c.text)).lines(3).max_lines(3).placeholder(hint).submits().default_stop();
+                let field = if editing { field.keep_caret_on_open() } else { field }.show(ui);
+                discard |= field.escaped;
+                let text = if typewriter_edit { c.text.as_str() } else { c.text.trim_end() };
+                let can_post = editing || !text.is_empty();
+                if field.submitted && field.submit_mods.cmd && can_post {
+                    post = Some(text.to_owned());
+                }
+                Row::new().show(ui, |ui, _| {
+                    let label = if editing { tl!("Save") } else { tl!("Post") };
+                    if clicked(&Button::new(label).enabled(can_post).show(ui)) && can_post {
+                        post = Some(text.to_owned());
+                    }
+                    discard |= clicked(&Button::new(tl!("Cancel")).show(ui));
+                });
+            });
+        });
+    if let Some(post) = post {
+        return finish(view, info, prefs, post);
     }
-    finish(view, info, prefs, output.posted?)
+    if discard || shown.output.closed == Some(CloseReason::Escape) {
+        view.session.comments.composer = None;
+    }
+    None
 }
 
 /// The text of the open composer, if posting it would change the document.

@@ -156,7 +156,6 @@ impl PdfCraftApp {
                     view.session.forms.scroll_commit = None;
                     view.session.forms.refused_off_screen = None;
                     view.session.comments.composer = None;
-                    view.session.comments.closed_composer = None;
                     view.session.comments.popup_drafts.clear();
                     view.session.comments.panel.new_comment.clear();
                     view.session.comments.panel.reply.clear();
@@ -396,9 +395,31 @@ impl PdfCraftApp {
         // Bring the document forward: what's typed in its form is committed and saved with it,
         // and a field that rejects the value is shown where the user can fix it.
         self.active = Some(index);
+        let key = self.views[index].pane.key;
+        let closing = self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Close);
         // `save_then` returns false both for a save that waits for the user and for one that did
         // not start, so the failure end is its `failed` continuation, never the return value.
-        self.save_then(ctx, index, SaveTarget::InPlace, move |app, ctx| app.guard_saved(ctx, doc), move |app, ctx| app.guard_save_failed(ctx, doc));
+        self.save_then(
+            ctx,
+            index,
+            SaveTarget::InPlace,
+            move |app, ctx| {
+                if closing && app.close_guard.as_ref().and_then(|guard| guard.current()) != Some(&doc) {
+                    // A newer question now owns the guard; this completed save still owns its
+                    // original tab. Leave it open if it gained new work or an OCR review.
+                    if let Some(i) = app.tab_with_key(key)
+                        && app.views[i].id == doc
+                        && !app.has_unsaved_work(i)
+                        && !app.hold_close_for_ocr_review(i)
+                    {
+                        app.close_tab(i);
+                    }
+                } else {
+                    app.guard_saved(ctx, doc);
+                }
+            },
+            move |app, ctx| app.guard_save_failed(ctx, doc),
+        );
     }
 
     /// The save `doc`'s question waited for failed or was cancelled: the guard ends the whole

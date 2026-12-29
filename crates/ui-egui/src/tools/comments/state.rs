@@ -143,11 +143,6 @@ pub struct CommentView {
     /// committed annotation arrives, so the stroke never vanishes in between (#1858).
     pub(crate) settling: Vec<Settling>,
     pub composer: Option<Composer>,
-    /// A composer that closed in the frame before, with its text. A shortcut closes the card in the frame it is pressed
-    /// and its command fires at the start of the next: only then is it known that nobody cancelled.
-    pub(crate) closed_composer: Option<Composer>,
-    /// Frames in which a closing composer keeps its text, because a command fired.
-    pub(crate) command_frames: u8,
     /// The Comments panel's own state: search, sort, filter, folded pages, inline edit and drafts.
     pub panel: CommentsPanelState,
     /// What is typed or being dragged in each open pop-up window, by the comment's (page, index).
@@ -256,16 +251,6 @@ impl CommentView {
             self.tool.cancel_drawing();
         }
         self.slots = next;
-    }
-
-    /// Called at the start of each frame, before the commands of the last one run: `fired` says whether there are any.
-    /// A composer that a command closed comes back with what was typed; one that was cancelled is forgotten.
-    pub(crate) fn before_commands(&mut self, fired: bool) {
-        let closed = self.closed_composer.take();
-        self.command_frames = if fired { 2 } else { self.command_frames.saturating_sub(1) };
-        if fired && self.composer.is_none() {
-            self.composer = closed;
-        }
     }
 
     /// Every selected comment, the one the handles belong to first, then the others in the order they were selected.

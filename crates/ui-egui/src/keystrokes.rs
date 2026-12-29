@@ -154,6 +154,14 @@ fn is_press(event: &Event) -> bool {
     matches!(event, Event::Key { pressed: true, .. })
 }
 
+/// A form's refusal on Tab suppresses Save when both keys arrive in the same frame.
+fn tab_then_save(events: &[Event], tab: usize, save: usize) -> bool {
+    matches!(&events[tab], Event::Key { key: Key::Tab, pressed: true, modifiers, .. }
+        if !(modifiers.ctrl || modifiers.command || modifiers.alt))
+        && matches!(&events[save], Event::Key { key: Key::S, pressed: true, modifiers, .. }
+            if (modifiers.ctrl || modifiers.command) && !modifiers.alt && !modifiers.shift)
+}
+
 /// Whether the step at `next` may come in the same frame as the one at `last`.
 fn together(events: &[Event], last: usize, next: usize, place: Place) -> bool {
     let (Some(a), Some(b)) = (step(&events[last]), step(&events[next])) else { return true };
@@ -167,6 +175,7 @@ fn together(events: &[Event], last: usize, next: usize, place: Place) -> bool {
             !alone || (a == b && held && between.iter().any(is_press))
         }
         (Step::Act(a), Step::Act(b)) => a == b && held && !(place == Place::Entry && moves(a)),
+        (Step::Act(Key::Tab), Step::Chord(Key::S)) => tab_then_save(events, last, next),
         (Step::Chord(a), Step::Chord(b)) => a == b && held,
         // Ctrl+C arrives as a key and as a copy, Shift+Delete as a key and as a cut.
         (Step::Chord(_) | Step::Act(Key::Delete | Key::Insert), Step::Clipboard) | (Step::Click, Step::Click) => true,
@@ -208,7 +217,13 @@ fn first_frame(events: &[Event], place: Place, mut typing: bool, mut field_may_o
     for (at, event) in events.iter().enumerate() {
         let Some(next) = step(event) else {
             // Within typing, letting Shift go right after Shift+Tab must not make it Tab.
-            if typing && matches!(event, Event::ModifiersChanged(_)) && last.is_some_and(|l| !matches!(step(&events[l]), Some(Step::Letter(_) | Step::Click))) {
+            if typing
+                && matches!(event, Event::ModifiersChanged(_))
+                && last.is_some_and(|l| !matches!(step(&events[l]), Some(Step::Letter(_) | Step::Click)))
+                && !last.is_some_and(|l| {
+                    events[at + 1..].iter().position(|e| step(e).is_some()).is_some_and(|n| tab_then_save(events, l, at + 1 + n))
+                })
+            {
                 return at;
             }
             continue;
@@ -276,12 +291,9 @@ impl Keystrokes {
     /// last pass. egui lets it keep Tab, Escape and the arrows only once it was drawn with the
     /// keyboard; before that they would move the focus to another widget. Returns whether a frame is needed for more.
     fn split(&mut self, raw: &mut RawInput, place: Place, new_field: bool, pass: u64) -> bool {
-        if let Some((at, handed)) = &self.handed
-            && *at == pass
-        {
-            // The window is hidden and has not taken the last input. The host gives it
-            // back in front of the new events; one that keeps it is right here too.
-            let given_back = if raw.events.starts_with(handed) { handed.len() } else { 0 };
+        if self.handed.as_ref().is_some_and(|(at, _)| *at == pass) {
+            // A hidden window gives back its untaken input in front of new events.
+            let given_back = self.returned_prefix(raw, pass);
             self.take(raw, given_back);
             return !self.waiting.is_empty();
         }
@@ -408,14 +420,32 @@ impl Keystrokes {
         down.into_iter().map(release).collect()
     }
 
-    /// A browser's clipboard callback must deliver its event in this frame. Keep the queued prefix
-    /// in front of the new input, without using the normal focus/typing pacing for this frame.
+    fn returned_prefix(&self, raw: &RawInput, pass: u64) -> usize {
+        self.handed.as_ref().filter(|(at, handed)| *at == pass && raw.events.starts_with(handed)).map_or(0, |(_, handed)| handed.len())
+    }
+
+    /// Paste stays live. Copy/Cut stay live too unless undelivered text must reach the editor
+    /// first, so the next frame can select those letters before the clipboard reads them.
+    pub fn clipboard_now(&self, ctx: &egui::Context, raw: &RawInput, place: Place) -> bool {
+        if raw.viewport_id != ViewportId::ROOT {
+            return false;
+        }
+        let events = &raw.events[self.returned_prefix(raw, ctx.cumulative_pass_nr())..];
+        if events.iter().any(|e| matches!(e, Event::Paste(_) | Event::PasteImage(_))) {
+            return true;
+        }
+        let Some(at) = events.iter().position(|e| matches!(e, Event::Copy | Event::Cut)) else { return false };
+        let typing = |event| matches!(step(event), Some(Step::Letter(s)) if !s.is_empty() && (s != " " || place != Place::Keys));
+        !self.waiting.iter().chain(&events[..at]).any(typing)
+    }
+
+    /// Deliver clipboard input in this callback, with the queued prefix still ahead of it.
     pub fn hand_over_clipboard(&mut self, ctx: &egui::Context, raw: &mut RawInput) {
         if raw.viewport_id != ViewportId::ROOT {
             return;
         }
         let pass = ctx.cumulative_pass_nr();
-        let given_back = self.handed.as_ref().filter(|(at, handed)| *at == pass && raw.events.starts_with(handed)).map_or(0, |(_, handed)| handed.len());
+        let given_back = self.returned_prefix(raw, pass);
         self.take(raw, given_back);
         for (event, latin) in self.waiting.drain(..).zip(self.latin.drain(..)) {
             if let Event::Key { key, physical_key, pressed, .. } = &event {
