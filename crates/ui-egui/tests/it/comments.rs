@@ -1324,28 +1324,39 @@ fn draft<'a>(h: &'a Harness<'static, PdfCraftApp>) -> Option<&'a str> {
     h.state().views[0].session.comments.composer.as_ref().map(|c| c.text.as_str())
 }
 
-/// A shortcut closes the card in the frame it is pressed. The comment used to be gone then, without a word.
+/// A shortcut must not throw away the note or post it. Only explicit cancellation discards it.
 #[test]
 fn a_shortcut_keeps_the_comment_being_typed() {
-    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
-    click_pt(&mut h, (250.0, 180.0));
-    field(&h, "Add a comment").type_text("Draft");
-    h.run_steps(2);
-    let zoom = h.state().views[0].zoom();
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
-    h.run_steps(5);
-    assert!(h.state().views[0].zoom() > zoom, "the shortcut ran");
-    assert_eq!(draft(&h), Some("Draft"));
-    assert!(comments(&h).is_empty(), "nothing is posted by it");
-    // Escape still throws the card away, for good.
-    field(&h, "Add a comment").focus();
-    h.run_steps(2);
-    h.key_press(egui::Key::Escape);
-    h.run_steps(3);
-    assert_eq!(draft(&h), None);
-    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Equals);
-    h.run_steps(5);
-    assert_eq!(draft(&h), None, "a later shortcut doesn't bring it back");
+    for (key, zoom_in) in [(egui::Key::Equals, true), (egui::Key::Minus, false)] {
+        for delay in 1..=3 {
+            let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+            click_pt(&mut h, (250.0, 180.0));
+            field(&h, "Add a comment").type_text("Draft");
+            h.run_steps(delay);
+            assert_eq!(draft(&h), Some("Draft"), "the note actually received the text");
+            let zoom = h.state().views[0].zoom();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+            h.run_steps(5);
+            let after = h.state().views[0].zoom();
+            assert!(if zoom_in { after > zoom } else { after < zoom }, "the shortcut ran");
+            assert_eq!(draft(&h), Some("Draft"), "{key:?} after {delay} frames");
+            assert_eq!(h.state().first_dirty(), Some(0));
+            assert!(comments(&h).is_empty(), "nothing is posted by it");
+            if zoom_in {
+                field(&h, "Add a comment").focus();
+                h.run_steps(2);
+                h.key_press(egui::Key::Escape);
+            } else {
+                h.get_by_label("Cancel").click();
+            }
+            h.run_steps(3);
+            assert_eq!(draft(&h), None, "explicit cancellation discards the note");
+            assert_eq!(h.state().first_dirty(), None);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+            h.run_steps(5);
+            assert_eq!(draft(&h), None, "a later shortcut doesn't bring it back");
+        }
+    }
 }
 
 /// Save writes the comment being typed, as it does the text of a box or a form field.
@@ -1572,28 +1583,52 @@ fn a_dragged_text_box_wraps_inside_its_border() {
 }
 
 #[test]
-fn clipboard_and_selection_batches_reach_the_app_in_one_frame() {
+fn clipboard_waits_for_typed_selection_but_click_and_delete_share_a_frame() {
     use egui::{Event, Key, Modifiers, PointerButton, RawInput};
 
     let key = |key, pressed, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
     let at = egui::pos2(480.0, 240.0);
     let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    let clipboard = vec![
-        Event::Text("a".into()),
-        Event::ModifiersChanged(Modifiers::SHIFT),
-        key(Key::ArrowRight, true, Modifiers::SHIFT),
-        key(Key::ArrowRight, false, Modifiers::SHIFT),
-        Event::ModifiersChanged(Modifiers::NONE),
-        Event::Cut,
-    ];
     let click_delete = vec![Event::PointerMoved(at), button(true), button(false), key(Key::Delete, true, Modifiers::NONE), key(Key::Delete, false, Modifiers::NONE)];
-    for (case, events) in [("clipboard callback", clipboard), ("click and Delete", click_delete)] {
+    let ctx = egui::Context::default();
+    crate::support::install_runtime(&ctx);
+    let mut app = crate::control::new_app();
+    let mut raw = RawInput { events: click_delete.clone(), ..Default::default() };
+    eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+    assert_eq!(raw.events, click_delete, "click and Delete stay together");
+
+    for (shortcut, event) in [(Key::C, Event::Copy), (Key::X, Event::Cut)] {
         let ctx = egui::Context::default();
         crate::support::install_runtime(&ctx);
         let mut app = crate::control::new_app();
-        let mut raw = RawInput { events: events.clone(), ..Default::default() };
+        let select = key(Key::Home, true, Modifiers::SHIFT);
+        let command = key(shortcut, true, Modifiers::CTRL);
+        let live = vec![
+            Event::ModifiersChanged(Modifiers::CTRL),
+            command.clone(),
+            event.clone(),
+            key(shortcut, false, Modifiers::CTRL),
+            Event::ModifiersChanged(Modifiers::NONE),
+        ];
+        let mut raw = RawInput { events: live.clone(), ..Default::default() };
         eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
-        assert_eq!(raw.events, events, "{case}: the first frame gets every event in order");
+        assert_eq!(raw.events, live, "{event:?} alone is immediate");
+        ctx.run_ui(raw, |_| {}).textures_delta.clear();
+
+        let letter = Event::Text("a".into());
+        let events = [vec![letter.clone(), Event::ModifiersChanged(Modifiers::SHIFT), select.clone(), key(Key::Home, false, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)], live].concat();
+        let mut raw = RawInput { events: events.clone(), ..Default::default() };
+        let mut frames = Vec::new();
+        for _ in 0..8 {
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+            frames.push(raw.events.clone());
+            ctx.run_ui(raw, |_| {}).textures_delta.clear();
+            raw = RawInput::default();
+        }
+        let frame_of = |e| frames.iter().position(|f| f.contains(e)).unwrap();
+        assert!(frame_of(&letter) < frame_of(&select) && frame_of(&select) < frame_of(&event), "{event:?}: selection needs a frame before clipboard");
+        assert_eq!(frame_of(&command), frame_of(&event));
+        assert_eq!(frames.concat(), events);
     }
 }
 
@@ -4937,10 +4972,14 @@ fn closing_the_document_asks_about_unposted_popup_reply_and_panel_text() {
     assert!(popup.query_all_by(|n| shows_text(n, "A note draft")).next().is_some());
     asks_without_posting(&mut popup, "pop-up edit");
 
-    let mut reply = harness_with_bytes(BLUE_NOTE_WITH_OPEN_POP_UP.to_vec(), |_| {});
-    reply.get_by_role_and_label(Role::Button, "Reply").click();
-    reply.run_steps(2);
-    field(&reply, "Reply").click();
+    // Keep the same note and open popup, but leave enough room for the reply editor's centre
+    // to be inside its painted body instead of below the clipped scroll viewport.
+    let larger_popup = String::from_utf8_lossy(BLUE_NOTE_WITH_OPEN_POP_UP).replace("/Rect [120 20 260 120]", "/Rect [70 20 295 190]");
+    let mut reply = harness_with_bytes(larger_popup.into_bytes(), |_| {});
+    let button = reply.get_by_role_and_label(Role::Button, "Reply").rect().center();
+    click(&mut reply, button);
+    let field_at = field(&reply, "Reply").rect().left_top() + egui::vec2(12.0, 10.0);
+    click(&mut reply, field_at);
     reply.run_steps(1);
     field(&reply, "Reply").type_text("unposted answer");
     reply.run_steps(1);

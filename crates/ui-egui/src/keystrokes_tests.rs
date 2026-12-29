@@ -192,33 +192,87 @@ fn a_canvas_space_starts_no_frame_of_its_own_when_it_leads_typed_text() {
     }
 }
 
-#[test]
-fn clipboard_flushes_text_shift_arrow_and_cut_together_in_callback_order() {
-    let letters = typed("ax", true).concat();
-    let tail = [shifted(Key::ArrowRight), vec![Event::Cut]].concat();
-    for waiting in [false, true] {
-        let ctx = Context::default();
-        let mut keys = Keystrokes::default();
-        let mut delivered = Vec::new();
-        let mut incoming = letters.clone();
-        if waiting {
-            let tab = press(Key::Tab);
-            let mut raw = RawInput { events: [tab.clone(), letters.clone()].concat(), ..Default::default() };
-            keys.hand_over(&ctx, &mut raw, Place::Keys);
-            assert_eq!(raw.events, tab);
-            assert!(!keys.waiting.is_empty());
-            delivered.extend(raw.events.iter().cloned());
-            ctx.run_ui(raw, |_| {}).textures_delta.clear();
-            incoming.clear();
-        }
-        let mut raw = RawInput { events: [incoming, tail.clone()].concat(), ..Default::default() };
-        keys.hand_over_clipboard(&ctx, &mut raw);
-        assert_eq!(raw.events, [letters.clone(), tail.clone()].concat(), "waiting prefix: {waiting}");
-        assert!(keys.waiting.is_empty());
-        delivered.extend(raw.events);
-        let prefix = if waiting { press(Key::Tab) } else { Vec::new() };
-        assert_eq!(delivered, [prefix, letters.clone(), tail.clone()].concat());
+// Compile these tests before the repair, with the exact old raw-input routing as a fallback.
+trait OldClipboardRoute {
+    fn clipboard_now(&self, ctx: &Context, raw: &RawInput, place: Place) -> bool;
+}
+
+impl OldClipboardRoute for Keystrokes {
+    fn clipboard_now(&self, _: &Context, raw: &RawInput, _: Place) -> bool {
+        raw.events.iter().any(|e| matches!(e, Event::Copy | Event::Cut | Event::Paste(_)))
     }
+}
+
+fn clip_key(k: Key, clipboard: Event) -> Vec<Event> {
+    let mut batch = chord(k);
+    batch.insert(2, clipboard);
+    batch
+}
+
+#[test]
+fn copy_and_cut_follow_the_frame_that_selected_the_waiting_letters() {
+    let letters = typed("ax", true).concat();
+    let select = shifted(Key::Home);
+    for (k, event) in [(Key::C, Event::Copy), (Key::X, Event::Cut)] {
+        let action = clip_key(k, event.clone());
+        for waiting in [false, true] {
+            let ctx = Context::default();
+            let mut keys = Keystrokes::default();
+            if waiting {
+                let tab = press(Key::Tab);
+                let mut raw = RawInput { events: [tab.clone(), letters.clone()].concat(), ..Default::default() };
+                keys.hand_over(&ctx, &mut raw, Place::Keys);
+                assert_eq!(raw.events, tab);
+                ctx.run_ui(raw, |_| {}).textures_delta.clear();
+            }
+            let incoming = if waiting { vec![] } else { letters.clone() };
+            let mut raw = RawInput { events: [incoming, select.clone(), action.clone()].concat(), ..Default::default() };
+            assert!(!keys.clipboard_now(&ctx, &raw, Place::Field));
+            let mut frames = Vec::new();
+            for _ in 0..12 {
+                if keys.clipboard_now(&ctx, &raw, Place::Field) {
+                    keys.hand_over_clipboard(&ctx, &mut raw);
+                } else {
+                    keys.hand_over(&ctx, &mut raw, Place::Field);
+                }
+                frames.push(raw.events.clone());
+                ctx.run_ui(raw, |_| {}).textures_delta.clear();
+                if keys.waiting.is_empty() {
+                    break;
+                }
+                raw = RawInput::default();
+            }
+            let text_at = frames.iter().position(|f| f.contains(&text("a"))).unwrap();
+            let select_at = frames.iter().position(|f| f.contains(&key(Key::Home, true, Modifiers::SHIFT))).unwrap();
+            let clipboard_at = frames.iter().position(|f| f.contains(&event)).unwrap();
+            assert!(text_at < select_at && select_at < clipboard_at, "typed text and selection must arrive before clipboard");
+            assert!(frames[clipboard_at].contains(&key(k, true, Modifiers::CTRL)), "the shortcut stays with its clipboard event");
+            assert_eq!(frames.concat(), [letters.clone(), select.clone(), action.clone()].concat());
+        }
+    }
+}
+
+#[test]
+fn paste_and_clipboard_without_earlier_letters_keep_the_live_route() {
+    let ctx = Context::default();
+    let action = clip_key(Key::C, Event::Copy);
+    let probe = |prefix: Vec<Event>, clipboard: Vec<Event>, suffix: Vec<Event>, place| {
+        let raw = RawInput { events: [prefix, clipboard, suffix].concat(), ..Default::default() };
+        let keys = Keystrokes::default();
+        keys.clipboard_now(&ctx, &raw, place)
+    };
+    assert!(probe(shifted(Key::Home), action.clone(), vec![text("x")], Place::Field));
+    assert!(probe(click(), action.clone(), vec![], Place::Field));
+    assert!(probe(vec![preedit("")], action.clone(), vec![], Place::Field));
+    assert!(probe(vec![text(" ")], action.clone(), vec![], Place::Keys));
+    assert!(!probe(vec![text(" ")], action.clone(), vec![], Place::Field));
+    assert!(!probe(vec![commit("日")], action, vec![], Place::Field));
+    for paste in [Event::Paste("ink".into()), Event::PasteImage(egui::ColorImage::filled([1, 1], egui::Color32::WHITE).into())] {
+        assert!(probe(vec![text("a")], clip_key(Key::V, paste), vec![], Place::Field));
+    }
+    // Explicit usage also keeps the old-route oracle checked on the fixed implementation.
+    let keys = Keystrokes::default();
+    assert!(OldClipboardRoute::clipboard_now(&keys, &ctx, &RawInput { events: vec![Event::Copy], ..Default::default() }, Place::Field));
 }
 
 #[test]

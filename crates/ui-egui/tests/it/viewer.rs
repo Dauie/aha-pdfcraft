@@ -682,12 +682,16 @@ fn native_tab_return_and_end_navigate_the_current_document_without_waiting() {
     let view = &h.state().views[0];
     let area = view.viewport_rect();
     let pages = view.visible_page_rects();
-    let at = [area.left_center() + egui::vec2(12.0, 0.0), area.right_center() - egui::vec2(12.0, 0.0)]
+    let at = [area.right_center() - egui::vec2(32.0, 0.0), area.left_center() + egui::vec2(76.0, 0.0)]
         .into_iter()
         .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
-        .expect("a blank point beside the page");
+        .expect("a blank point away from the floating toolbar and scrollbar");
     let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
-    h.input_mut().events.extend([Event::PointerMoved(at), button(true), button(false)]);
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.step();
+    h.input_mut().events.push(button(true));
+    h.step();
+    h.input_mut().events.push(button(false));
     h.step();
     assert!(!page_input_focused(&h), "the click returns focus to the reader");
     tap(&mut h, Key::End, Modifiers::NONE);
