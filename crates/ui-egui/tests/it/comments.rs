@@ -1331,7 +1331,7 @@ fn a_shortcut_keeps_the_comment_being_typed() {
         for delay in 1..=3 {
             let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
             click_pt(&mut h, (250.0, 180.0));
-            field(&h, "Add a comment").type_text("Draft");
+            h.get_by_role_and_label(Role::MultilineTextInput, "Add a comment").type_text("Draft");
             h.run_steps(delay);
             assert_eq!(draft(&h), Some("Draft"), "the note actually received the text");
             let zoom = h.state().views[0].zoom();
@@ -1342,8 +1342,10 @@ fn a_shortcut_keeps_the_comment_being_typed() {
             assert_eq!(draft(&h), Some("Draft"), "{key:?} after {delay} frames");
             assert_eq!(h.state().first_dirty(), Some(0));
             assert!(comments(&h).is_empty(), "nothing is posted by it");
+            let editor = h.get_by_role_and_label(Role::MultilineTextInput, "Add a comment");
+            assert_eq!(editor.value().as_deref(), Some("Draft"), "the open editor still shows the draft");
             if zoom_in {
-                field(&h, "Add a comment").focus();
+                editor.focus();
                 h.run_steps(2);
                 h.key_press(egui::Key::Escape);
             } else {
@@ -4978,12 +4980,12 @@ fn closing_the_document_asks_about_unposted_popup_reply_and_panel_text() {
     let mut reply = harness_with_bytes(larger_popup.into_bytes(), |_| {});
     let button = reply.get_by_role_and_label(Role::Button, "Reply").rect().center();
     click(&mut reply, button);
-    let field_at = field(&reply, "Reply").rect().left_top() + egui::vec2(12.0, 10.0);
+    let field_at = reply.get_by_role_and_label(Role::MultilineTextInput, "Reply").rect().left_top() + egui::vec2(12.0, 10.0);
     click(&mut reply, field_at);
     reply.run_steps(1);
-    field(&reply, "Reply").type_text("unposted answer");
+    reply.get_by_role_and_label(Role::MultilineTextInput, "Reply").type_text("unposted answer");
     reply.run_steps(1);
-    assert_eq!(field(&reply, "Reply").value().as_deref(), Some("unposted answer"));
+    assert_eq!(reply.get_by_role_and_label(Role::MultilineTextInput, "Reply").value().as_deref(), Some("unposted answer"));
     asks_without_posting(&mut reply, "pop-up reply");
 
     let mut panel = harness(|app| app.set_option(&egui::Context::default(), "panel", "comments").unwrap());

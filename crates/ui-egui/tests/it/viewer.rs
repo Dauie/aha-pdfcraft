@@ -657,7 +657,9 @@ fn native_tab_return_and_end_navigate_the_current_document_without_waiting() {
 
     let mut h = harness();
     h.state_mut().active = Some(0);
-    h.set_option("zoom", "50").unwrap();
+    // Keep a blank gutter, but make a page taller than the viewport. At low zoom End can
+    // show several whole pages at the bottom, and the continuous view marks the topmost one.
+    h.set_option("zoom", "250").unwrap();
     h.run_steps(3);
     focus_page_input(&mut h);
     // The eframe harness invokes the real raw-input hook for each of these single frames.
@@ -681,6 +683,7 @@ fn native_tab_return_and_end_navigate_the_current_document_without_waiting() {
 
     let view = &h.state().views[0];
     let area = view.viewport_rect();
+    assert!(view.page_screen_rect(1).is_some_and(|r| r.height() > area.height()), "a page is taller than the viewport");
     let pages = view.visible_page_rects();
     let at = [area.right_center() - egui::vec2(32.0, 0.0), area.left_center() + egui::vec2(76.0, 0.0)]
         .into_iter()
@@ -696,7 +699,14 @@ fn native_tab_return_and_end_navigate_the_current_document_without_waiting() {
     assert!(!page_input_focused(&h), "the click returns focus to the reader");
     tap(&mut h, Key::End, Modifiers::NONE);
     h.step();
-    assert_eq!(h.state().views[0].current(), 4, "End reaches the last page of the active PDF");
+    let view = &h.state().views[0];
+    assert_eq!(view.current(), 4, "End reaches the last page of the active PDF");
+    let last = view.page_screen_rect(4).expect("the last page is on screen");
+    let viewport = view.viewport_rect();
+    assert!(
+        last.bottom() <= viewport.bottom() + 1.0 && last.bottom() > viewport.bottom() - 40.0,
+        "the last page ends at the viewport: {last:?} in {viewport:?}"
+    );
 }
 
 fn restart_page_labels(h: &mut Harness<'static, PdfCraftApp>) {
