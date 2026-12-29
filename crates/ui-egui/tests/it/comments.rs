@@ -1572,6 +1572,32 @@ fn a_dragged_text_box_wraps_inside_its_border() {
 }
 
 #[test]
+fn clipboard_and_selection_batches_reach_the_app_in_one_frame() {
+    use egui::{Event, Key, Modifiers, PointerButton, RawInput};
+
+    let key = |key, pressed, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+    let at = egui::pos2(480.0, 240.0);
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let clipboard = vec![
+        Event::Text("a".into()),
+        Event::ModifiersChanged(Modifiers::SHIFT),
+        key(Key::ArrowRight, true, Modifiers::SHIFT),
+        key(Key::ArrowRight, false, Modifiers::SHIFT),
+        Event::ModifiersChanged(Modifiers::NONE),
+        Event::Cut,
+    ];
+    let click_delete = vec![Event::PointerMoved(at), button(true), button(false), key(Key::Delete, true, Modifiers::NONE), key(Key::Delete, false, Modifiers::NONE)];
+    for (case, events) in [("clipboard callback", clipboard), ("click and Delete", click_delete)] {
+        let ctx = egui::Context::default();
+        crate::support::install_runtime(&ctx);
+        let mut app = crate::control::new_app();
+        let mut raw = RawInput { events: events.clone(), ..Default::default() };
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+        assert_eq!(raw.events, events, "{case}: the first frame gets every event in order");
+    }
+}
+
+#[test]
 fn comments_are_selected_moved_and_deleted_with_the_select_tool() {
     let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
     drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
