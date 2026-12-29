@@ -651,6 +651,79 @@ fn type_page_input(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
     h.run_steps(2);
 }
 
+#[test]
+fn native_tab_return_and_end_navigate_the_current_document_without_waiting() {
+    use egui::{Event, Key, Modifiers, PointerButton};
+
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    // At 50% there is room to click beside the 200 pt-wide pages. End can show more than
+    // one whole page; the current-page box need not say 5 just because page 5 is visible.
+    h.set_option("zoom", "50").unwrap();
+    h.run_steps(3);
+    focus_page_input(&mut h);
+    // The eframe harness invokes the real raw-input hook for each of these single frames.
+    let tap = |h: &mut Harness<'_, PdfCraftApp>, key, modifiers| {
+        h.input_mut().events.extend([
+            Event::ModifiersChanged(modifiers),
+            Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers },
+            Event::Key { key, physical_key: None, pressed: false, repeat: false, modifiers },
+            Event::ModifiersChanged(Modifiers::NONE),
+        ]);
+        h.step();
+    };
+    tap(&mut h, Key::Tab, Modifiers::NONE);
+    assert!(!page_input_focused(&h), "Tab leaves the current-page editor");
+    tap(&mut h, Key::Tab, Modifiers::SHIFT);
+    assert!(page_input_focused(&h), "Shift+Tab returns immediately");
+
+    type_page_input(&mut h, "2");
+    tap(&mut h, Key::Enter, Modifiers::NONE);
+    assert_eq!(h.state().views[0].current(), 1, "Return submits the typed page");
+
+    let view = &h.state().views[0];
+    let area = view.viewport_rect();
+    let pages = view.visible_page_rects();
+    let at = [area.right_center() - egui::vec2(32.0, 0.0), area.left_center() + egui::vec2(76.0, 0.0)]
+        .into_iter()
+        .find(|p| pages.iter().all(|(_, rect)| !rect.contains(*p)))
+        .expect("a blank point away from the floating toolbar and scrollbar");
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    h.input_mut().events.push(Event::PointerMoved(at));
+    h.step();
+    h.input_mut().events.push(button(true));
+    h.step();
+    h.input_mut().events.push(button(false));
+    h.step();
+    assert!(!page_input_focused(&h), "the click returns focus to the reader");
+    tap(&mut h, Key::End, Modifiers::NONE);
+    h.step();
+    let view = &h.state().views[0];
+    let last_page = 4;
+    let last = view.page_screen_rect(last_page).expect("End puts the fifth page of the active PDF on screen");
+    let viewport = view.viewport_rect();
+    let spacing = view.spacing.expect("the drawn page view has spacing");
+    let bottom_inset = f64::from(viewport.bottom()) - f64::from(last.bottom());
+    assert!(
+        (bottom_inset - spacing.margin).abs() <= 1.0,
+        "End leaves only the bottom margin ({}): {last:?} in {viewport:?}",
+        spacing.margin
+    );
+
+    // The fixture's pages are equally tall. Work backwards from the bottom margin to find
+    // the topmost fully shown page, allowing the reader's half-point overlap tie. The last
+    // page is the best-covered one if the viewport is too short to fit a whole page.
+    let page_height = f64::from(last.height());
+    let gap = if view.view.page_gaps { spacing.gap } else { 0.0 };
+    let current = (0..=last_page)
+        .find(|&page| {
+            let top_from_bottom = spacing.margin + page_height + (last_page - page) as f64 * (page_height + gap);
+            top_from_bottom <= f64::from(viewport.height()) + 0.5
+        })
+        .unwrap_or(last_page);
+    assert_eq!(view.current(), current, "the page box marks the topmost fully shown page at End: {last:?} in {viewport:?}");
+}
+
 fn restart_page_labels(h: &mut Harness<'static, PdfCraftApp>) {
     use pdfcraft_engine::{Edit, LabelStyle};
     let session = std::mem::take(&mut h.state_mut().session);
@@ -1455,7 +1528,7 @@ fn tab_and_window_show_the_document_title_when_asked() {
     use pdfcraft_engine::Edit;
     let mut h = harness();
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
+    assert_eq!(h.state().window_title, "b.pdf — Aha Imprint");
     {
         let s = h.state_mut();
         let id = s.views[s.active.unwrap()].id;
@@ -1466,7 +1539,7 @@ fn tab_and_window_show_the_document_title_when_asked() {
     }
     h.run_steps(2);
     // The edits are unsaved, so the title says so (#3640).
-    assert_eq!(h.state().window_title, "Quarterly report • — PdfCraft");
+    assert_eq!(h.state().window_title, "Quarterly report • — Aha Imprint");
     tab(&h, "Quarterly report");
 }
 
@@ -1493,19 +1566,19 @@ fn the_window_title_marks_unsaved_changes_until_saved() {
     let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: dir.0.join("b.pdf"), file_type: None }]));
     let mut h = harness_on(files, &Written::default());
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
+    assert_eq!(h.state().window_title, "b.pdf — Aha Imprint");
     {
         let s = h.state_mut();
         let id = s.views[s.active.unwrap()].id;
         s.session.apply(id, Edit::SetInfo { key: "Subject".into(), value: "Budget".into() }).unwrap();
     }
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf • — PdfCraft", "unsaved changes (#3640)");
+    assert_eq!(h.state().window_title, "b.pdf • — Aha Imprint", "unsaved changes (#3640)");
     assert!(h.execute("file.save"));
     h.run_steps(2);
     let s = h.state();
     assert!(!s.session.get(s.views[s.active.unwrap()].id).unwrap().dirty);
-    assert_eq!(s.window_title, "b.pdf — PdfCraft", "saved");
+    assert_eq!(s.window_title, "b.pdf — Aha Imprint", "saved");
 }
 
 /// #3640: text typed but not yet applied is unsaved work too, as closing the tab says, so the
@@ -1515,7 +1588,7 @@ fn the_window_title_marks_a_draft_that_is_not_applied_yet() {
     use pdfcraft_ui_egui::fill_sign::TypeBox;
     let mut h = harness();
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf — PdfCraft");
+    assert_eq!(h.state().window_title, "b.pdf — Aha Imprint");
     let i = h.state().active.unwrap();
     h.state_mut().views[i].session.fill_text = Some(TypeBox {
         page: 0,
@@ -1529,8 +1602,8 @@ fn the_window_title_marks_a_draft_that_is_not_applied_yet() {
     h.run_steps(2);
     let s = h.state();
     assert!(!s.session.get(s.views[i].id).unwrap().dirty, "nothing applied to the document yet");
-    assert_eq!(s.window_title, "b.pdf • — PdfCraft");
-    assert_eq!(s.page_title, "b.pdf • — PdfCraft");
+    assert_eq!(s.window_title, "b.pdf • — Aha Imprint");
+    assert_eq!(s.page_title, "b.pdf • — Aha Imprint");
 }
 
 /// #3640: a document that arrives while the window or browser tab is hidden, when eframe runs
@@ -1566,8 +1639,8 @@ fn a_document_opened_while_hidden_names_the_titles() {
     }
     let s = h.state();
     assert_eq!(s.views.len(), before + 1, "the document opened in logic");
-    assert_eq!(s.page_title, "arrived.pdf — PdfCraft");
-    assert_eq!(s.window_title, "arrived.pdf — PdfCraft");
+    assert_eq!(s.page_title, "arrived.pdf — Aha Imprint");
+    assert_eq!(s.window_title, "arrived.pdf — Aha Imprint");
 }
 
 /// #3640: a document that asks to show its own title shows it in the window, but the web page's
@@ -1585,8 +1658,8 @@ fn the_web_page_title_names_the_file_when_the_document_shows_its_title() {
         s.session.apply(id, Edit::SetInitialView(Box::new(v))).unwrap();
     }
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "Budget 2026 • — PdfCraft");
-    assert_eq!(h.state().page_title, "b.pdf • — PdfCraft");
+    assert_eq!(h.state().window_title, "Budget 2026 • — Aha Imprint");
+    assert_eq!(h.state().page_title, "b.pdf • — Aha Imprint");
 }
 
 #[test]
@@ -1604,7 +1677,7 @@ fn a_placeholder_title_leaves_the_file_name_on_the_tab_and_window() {
         s.session.apply(id, Edit::SetInitialView(Box::new(v))).unwrap();
     }
     h.run_steps(2);
-    assert_eq!(h.state().window_title, "b.pdf • — PdfCraft");
+    assert_eq!(h.state().window_title, "b.pdf • — Aha Imprint");
     assert!(h.query_by_label_contains("about:blank").is_none());
 }
 
@@ -3164,7 +3237,7 @@ fn the_accessible_window_has_the_window_title_as_its_name() {
     let mut h = harness();
     h.run_steps(2);
     let name = |h: &Harness<'static, PdfCraftApp>| h.root().accesskit_node().label().map(|l| l.to_string());
-    assert_eq!(name(&h).as_deref(), Some("b.pdf — PdfCraft"));
+    assert_eq!(name(&h).as_deref(), Some("b.pdf — Aha Imprint"));
     {
         use pdfcraft_engine::Edit;
         let s = h.state_mut();
@@ -3176,7 +3249,7 @@ fn the_accessible_window_has_the_window_title_as_its_name() {
     }
     h.run_steps(2);
     // Unsaved, so it carries the window title's mark too (#3640).
-    assert_eq!(name(&h).as_deref(), Some("Quarterly report • — PdfCraft"));
+    assert_eq!(name(&h).as_deref(), Some("Quarterly report • — Aha Imprint"));
     assert_eq!(name(&h), Some(h.state().window_title.clone()));
 }
 

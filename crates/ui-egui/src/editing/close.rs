@@ -7,6 +7,18 @@ use pdfcraft_engine::DocId;
 use super::PdfCraftApp;
 use super::SaveTarget;
 
+/// A known close/revert intent, not a verdict that the current contents are safe to close.
+/// Stable tab keys and document IDs are resolved again after ordered writes reach app state.
+pub(crate) enum DeferredBrowserClose {
+    Tab(u64),
+    Tabs(Vec<u64>),
+    All,
+    Quit,
+    Revert(DocId),
+    Answer(CloseAnswer, bool),
+    Saved(DocId),
+}
+
 /// Closes the root window once the app allows it; the close reaches [`PdfCraftApp::close_requested`].
 fn close_root_window(ctx: &egui::Context) {
     let _ = WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
@@ -14,9 +26,50 @@ fn close_root_window(ctx: &egui::Context) {
 }
 
 impl PdfCraftApp {
+    fn browser_write_pending(&self) -> bool {
+        self.browser_saves.as_ref().is_some_and(|queue| self.pending_save.is_some() || (queue.pending)())
+    }
+
+    pub(crate) fn defer_close_for_browser_save(&mut self, action: DeferredBrowserClose) -> bool {
+        if !self.browser_write_pending() {
+            return false;
+        }
+        self.browser_close_after_save = Some(action);
+        true
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(crate) fn resume_close_after_browser_save(&mut self, ctx: &egui::Context) {
+        if self.browser_write_pending() {
+            return;
+        }
+        match self.browser_close_after_save.take() {
+            Some(DeferredBrowserClose::Tab(key)) => {
+                if let Some(i) = self.tab_with_key(key) { self.request_close_tab(ctx, i); }
+            }
+            Some(DeferredBrowserClose::Tabs(keys)) => self.close_tab_keys(ctx, keys),
+            Some(DeferredBrowserClose::All) => self.close_all(ctx),
+            Some(DeferredBrowserClose::Quit) => { self.request_quit(ctx); }
+            Some(DeferredBrowserClose::Revert(id)) => {
+                if let Some(i) = self.asking_tab(id) {
+                    self.active = Some(i);
+                    self.request_revert(ctx);
+                }
+            }
+            Some(DeferredBrowserClose::Answer(answer, all)) => self.answer_close(ctx, answer, all),
+            Some(DeferredBrowserClose::Saved(id)) => self.guard_saved(ctx, id),
+            None => {}
+        }
+    }
+
     /// Close a tab, asking first if it has unsaved changes. A document under OCR review stays
     /// open until the review is accepted or rejected.
     pub fn request_close_tab(&mut self, ctx: &egui::Context, index: usize) {
+        if let Some(key) = self.views.get(index).map(|v| v.pane.key)
+            && self.defer_close_for_browser_save(DeferredBrowserClose::Tab(key))
+        {
+            return;
+        }
         if self.hold_close_for_ocr_review(index) {
             return;
         }
@@ -38,7 +91,7 @@ impl PdfCraftApp {
     /// File ▸ Close all: clean documents close at once; each one with unsaved changes asks.
     /// While a document is under OCR review, nothing closes: the review comes forward first.
     pub fn close_all(&mut self, ctx: &egui::Context) {
-        if self.hold_for_any_ocr_review() {
+        if self.defer_close_for_browser_save(DeferredBrowserClose::All) || self.hold_for_any_ocr_review() {
             return;
         }
         for i in (0..self.views.len()).rev() {
@@ -54,7 +107,9 @@ impl PdfCraftApp {
     // PLAN: the `file.revert` command (commands.rs, owner pdf-hub) calls this in place of the `Dialog::Revert` confirmation.
     pub fn request_revert(&mut self, ctx: &egui::Context) {
         let Some((_, id)) = self.active_ids() else { return };
-        self.begin_close(ctx, CloseScope::Revert, vec![id]);
+        if !self.defer_close_for_browser_save(DeferredBrowserClose::Revert(id)) {
+            self.begin_close(ctx, CloseScope::Revert, vec![id]);
+        }
     }
 
     /// A document whose OCR review is still open (a run, or a reading not yet accepted or
@@ -100,6 +155,11 @@ impl PdfCraftApp {
                     view.session.fill_signature = None;
                     view.session.forms.scroll_commit = None;
                     view.session.forms.refused_off_screen = None;
+                    view.session.comments.composer = None;
+                    view.session.comments.popup_drafts.clear();
+                    view.session.comments.panel.new_comment.clear();
+                    view.session.comments.panel.reply.clear();
+                    view.session.comments.panel.editing = None;
                 }
                 if let Some(i) = self.active
                     && let Some(d) = self.session.get(id)
@@ -145,6 +205,30 @@ impl PdfCraftApp {
         self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).or_else(|| self.views.iter().position(|v| v.id == id))
     }
 
+    fn view_with_local_work(&self, doc: DocId) -> Option<usize> {
+        self.active.filter(|&i| self.views.get(i).is_some_and(|v| v.id == doc) && self.has_view_local_work(i))
+            .or_else(|| self.views.iter().enumerate().position(|(i, v)| v.id == doc && self.has_view_local_work(i)))
+    }
+
+    /// Quit is document-wide, but the dirty view may not be the active one. A single-tab Close
+    /// still targets the view it asked about, not its twin.
+    fn guard_tab(&self, doc: DocId) -> Option<usize> {
+        if self.quitting() && let Some(i) = self.view_with_local_work(doc) {
+            return Some(i);
+        }
+        self.asking_tab(doc)
+    }
+
+    /// Close the remaining views only once their shared document and all view-local work have
+    /// been dealt with. Only Quit has permission to close the whole document this way.
+    fn close_quit_document(&mut self, doc: DocId) {
+        for i in (0..self.views.len()).rev() {
+            if self.views[i].id == doc {
+                self.close_tab(i);
+            }
+        }
+    }
+
     /// Starts the unsaved-changes question for `docs` under `scope`. A newer operation replaces
     /// one still asking; a quit it replaces is called off.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
@@ -160,7 +244,7 @@ impl PdfCraftApp {
     /// Returns false while the save/discard/cancel questions need a decision, or while an OCR
     /// review is still to be accepted or rejected.
     pub(crate) fn request_quit(&mut self, ctx: &egui::Context) -> bool {
-        if self.hold_for_any_ocr_review() {
+        if self.defer_close_for_browser_save(DeferredBrowserClose::Quit) || self.hold_for_any_ocr_review() {
             ctx.request_repaint();
             return false;
         }
@@ -181,6 +265,9 @@ impl PdfCraftApp {
     /// has unsaved changes (text typed into a field counts), with the question asked; otherwise
     /// the window closes and nothing is left to recover.
     pub(crate) fn close_requested(&mut self, ctx: &egui::Context) -> CloseDecision {
+        if self.defer_close_for_browser_save(DeferredBrowserClose::Quit) {
+            return CloseDecision::Hold;
+        }
         if self.hold_for_any_ocr_review() {
             if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
                 self.close_guard = None;
@@ -211,6 +298,9 @@ impl PdfCraftApp {
 
     /// Gives the guard the user's answer for the document it asks about.
     fn answer_close(&mut self, ctx: &egui::Context, answer: CloseAnswer, all: bool) {
+        if answer != CloseAnswer::Cancel && self.defer_close_for_browser_save(DeferredBrowserClose::Answer(answer, all)) {
+            return;
+        }
         let Some(scope) = self.close_guard.as_ref().map(|g| g.scope()) else { return };
         // Quitting closes the unsaved tabs one by one (and brings each forward to save it):
         // remember what was open, and which tab was active, before the first one goes (#442).
@@ -241,6 +331,15 @@ impl PdfCraftApp {
                         self.end_close_guard(ctx, false);
                         return;
                     }
+                    if self.quitting() {
+                        if self.view_with_local_work(doc).is_some() {
+                            // That answer was for one view. Ask again before discarding work
+                            // held in another view of the same document.
+                            self.ask_close(ctx, doc);
+                            return;
+                        }
+                        self.close_quit_document(doc);
+                    }
                     let Some(guard) = self.close_guard.as_mut() else { return };
                     step = guard.discarded();
                 }
@@ -260,7 +359,7 @@ impl PdfCraftApp {
     /// means meanwhile, is answered as discarded: there is nothing to ask.
     fn ask_close(&mut self, ctx: &egui::Context, doc: DocId) {
         let Some(scope) = self.close_guard.as_ref().map(|g| g.scope()) else { return };
-        let asks = self.asking_tab(doc).is_some_and(|i| scope == CloseScope::Revert || self.has_unsaved_work(i));
+        let asks = self.guard_tab(doc).is_some_and(|i| scope == CloseScope::Revert || self.has_unsaved_work(i));
         if !asks {
             self.answer_close(ctx, CloseAnswer::DontSave, false);
             return;
@@ -287,7 +386,7 @@ impl PdfCraftApp {
     /// Saves `doc`, then lets the guard go on. The save may finish on a later frame (the user
     /// choosing where); a failed or cancelled one ends the whole operation.
     fn save_for_guard(&mut self, ctx: &egui::Context, doc: DocId) {
-        let Some(index) = self.asking_tab(doc) else {
+        let Some(index) = self.guard_tab(doc) else {
             if let Some(step) = self.close_guard.as_mut().map(|g| g.saved()) {
                 self.run_guard_step(ctx, step);
             }
@@ -296,9 +395,31 @@ impl PdfCraftApp {
         // Bring the document forward: what's typed in its form is committed and saved with it,
         // and a field that rejects the value is shown where the user can fix it.
         self.active = Some(index);
+        let key = self.views[index].pane.key;
+        let closing = self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Close);
         // `save_then` returns false both for a save that waits for the user and for one that did
         // not start, so the failure end is its `failed` continuation, never the return value.
-        self.save_then(ctx, index, SaveTarget::InPlace, move |app, ctx| app.guard_saved(ctx, doc), move |app, ctx| app.guard_save_failed(ctx, doc));
+        self.save_then(
+            ctx,
+            index,
+            SaveTarget::InPlace,
+            move |app, ctx| {
+                if closing && app.close_guard.as_ref().and_then(|guard| guard.current()) != Some(&doc) {
+                    // A newer question now owns the guard; this completed save still owns its
+                    // original tab. Leave it open if it gained new work or an OCR review.
+                    if let Some(i) = app.tab_with_key(key)
+                        && app.views[i].id == doc
+                        && !app.has_unsaved_work(i)
+                        && !app.hold_close_for_ocr_review(i)
+                    {
+                        app.close_tab(i);
+                    }
+                } else {
+                    app.guard_saved(ctx, doc);
+                }
+            },
+            move |app, ctx| app.guard_save_failed(ctx, doc),
+        );
     }
 
     /// The save `doc`'s question waited for failed or was cancelled: the guard ends the whole
@@ -320,17 +441,31 @@ impl PdfCraftApp {
     /// An OCR review started meanwhile holds the close as it holds a new one.
     fn guard_saved(&mut self, ctx: &egui::Context, doc: DocId) {
         let current = self.close_guard.as_ref().and_then(|g| g.current()) == Some(&doc);
+        if !current || self.defer_close_for_browser_save(DeferredBrowserClose::Saved(doc)) {
+            return;
+        }
+        let quitting = self.quitting();
+        let held = if quitting { self.view_with_local_work(doc) } else { self.asking_tab(doc).filter(|&i| self.has_unposted_review_text(i)) };
+        if let Some(i) = held {
+            self.keep_view_with_work(i);
+            self.end_close_guard(ctx, false);
+            return;
+        }
         if let Some(i) = self.asking_tab(doc) {
-            if self.hold_close_for_ocr_review(i) {
-                if current {
-                    self.end_close_guard(ctx, false);
-                }
+            if self.browser_save_invalidated.contains(&doc) {
+                self.end_close_guard(ctx, false);
+                self.request_close_tab(ctx, i);
                 return;
             }
-            self.close_tab(i);
-        }
-        if !current {
-            return;
+            if self.hold_close_for_ocr_review(i) {
+                self.end_close_guard(ctx, false);
+                return;
+            }
+            if quitting {
+                self.close_quit_document(doc);
+            } else {
+                self.close_tab(i);
+            }
         }
         let Some(step) = self.close_guard.as_mut().map(|g| g.saved()) else { return };
         self.run_guard_step(ctx, step);
@@ -339,7 +474,7 @@ impl PdfCraftApp {
     /// Closes `doc`'s tab without saving (a revert keeps the tab and goes back to the saved file).
     /// Whether an OCR review held it.
     fn discard_for_guard(&mut self, ctx: &egui::Context, doc: DocId) -> bool {
-        let Some(index) = self.asking_tab(doc) else { return false };
+        let Some(index) = self.guard_tab(doc) else { return false };
         if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Revert) {
             self.active = Some(index);
             self.revert_active(ctx);
@@ -373,7 +508,7 @@ impl PdfCraftApp {
     /// accepted or rejected. The browser's reload warning and the embedding page (`host_dirty`)
     /// both hear this.
     pub(crate) fn work_at_risk(&self) -> bool {
-        self.first_dirty().is_some() || self.ocr_review_index().is_some()
+        self.browser_write_pending() || self.first_dirty().is_some() || self.ocr_review_index().is_some()
     }
 }
 

@@ -3,9 +3,13 @@ use std::sync::Arc;
 
 #[cfg(not(target_arch = "wasm32"))]
 use craft::dialogs::save::{SaveDocument, SaveStep};
-use craft::host::{FileFilter, WriteIntent};
+#[cfg(not(target_arch = "wasm32"))]
+use craft::host::FileFilter;
+use craft::host::WriteIntent;
+#[cfg(any(target_arch = "wasm32", test))]
+use craft::host::PickRequest;
 #[cfg(target_arch = "wasm32")]
-use craft::host::{PickId, PickRequest, Picked};
+use craft::host::{PickId, Picked};
 #[cfg(not(target_arch = "wasm32"))]
 use craft::ui::dialog::{DialogId, PromptChoice, StandardPrompt};
 use pdfcraft_engine::DocId;
@@ -33,7 +37,7 @@ pub enum SaveTarget {
 #[cfg(target_arch = "wasm32")]
 struct BrowserSave {
     ticket: PickId,
-    snapshot: DeliverySnapshot,
+    snapshot: Option<DeliverySnapshot>,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -233,11 +237,8 @@ impl PdfCraftApp {
         self.run_save_step(ctx, step)
     }
 
-    /// The web's save: the document's own file goes to the page or the downloads now; anything else
-    /// is written through the browser's save picker ([`craft::host::Files::save`], the platform's
-    /// BrowserFiles), which falls back to a download, and answers on a later pass
-    /// ([`Self::save_flow_pass`]). Nothing on the page can change behind the app's back, so there is
-    /// no changed-on-disk question.
+    /// A host page owns its files. In a standalone browser, Save reuses only a verified handle
+    /// the write queue still owns for this document; Save As and copies ask for a destination.
     #[cfg(target_arch = "wasm32")]
     fn start_save(
         &mut self,
@@ -263,7 +264,7 @@ impl PdfCraftApp {
             }
             return saved;
         }
-        if target == SaveTarget::InPlace
+        if target == SaveTarget::InPlace && self.browser_saves.is_none()
             && let Some(path) = path
         {
             let saved = self.save_doc_to(ctx, id, Path::new(&path), target);
@@ -279,16 +280,19 @@ impl PdfCraftApp {
             }
             return false;
         };
-        let file_name = if name.to_ascii_lowercase().ends_with(".pdf") { name } else { format!("{name}.pdf") };
-        let mut request = PickRequest::save("document").file_name(file_name).suggested_extension("pdf");
-        request.filters = vec![FileFilter::new("PDF", &["pdf"])];
-        let Some(snapshot) = self.delivery_snapshot(id, bytes) else {
-            if let Some(failed) = pending.failed.take() {
-                failed(self, ctx);
-            }
-            return false;
+        let request = browser_save_request(id, name, target);
+        let snapshot = if target == SaveTarget::Copy {
+            None
+        } else {
+            let Some(snapshot) = self.delivery_snapshot(id, bytes.clone()) else {
+                if let Some(failed) = pending.failed.take() {
+                    failed(self, ctx);
+                }
+                return false;
+            };
+            Some(snapshot)
         };
-        let ticket = self.host.files().save(request, snapshot.bytes.to_vec());
+        let ticket = self.host.files().save(request, bytes.to_vec());
         pending.browser = Some(BrowserSave { ticket, snapshot });
         self.pending_save = Some(pending);
         false
@@ -319,16 +323,42 @@ impl PdfCraftApp {
     /// The browser's save picker answered: where the bytes went, a failure or a cancel.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn save_flow_pass(&mut self, ctx: &egui::Context) {
-        let Some(ticket) = self.pending_save.as_ref().and_then(|p| p.browser.as_ref()).map(|b| b.ticket) else { return };
-        let Some(picked) = self.host.files().take_answer(ticket) else { return };
-        let Some(mut pending) = self.pending_save.take() else { return };
-        let Some(browser) = pending.browser.take() else { return };
+        let mut then = None;
+        if let Some(queue) = self.browser_saves.as_mut() {
+            // Apply displacement and saved snapshots in completion order, even when several
+            // writes finish before the UI wakes. A later export can overwrite an earlier Save.
+            for event in (queue.take)() {
+                if let Some(id) = event.displaced.map(DocId).filter(|id| self.session.get(*id).is_some()) {
+                    self.browser_save_invalidated.insert(id);
+                }
+                if let Some(after) = self.finish_browser_save(ctx, event.ticket) {
+                    then = Some(after);
+                }
+            }
+        } else if let Some(ticket) = self.pending_save.as_ref().and_then(|p| p.browser.as_ref()).map(|b| b.ticket) {
+            then = self.finish_browser_save(ctx, ticket);
+        }
+        // In particular, the close continuation must see every displacement in this batch.
+        if let Some(then) = then {
+            then(self, ctx);
+        }
+        self.resume_close_after_browser_save(ctx);
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn finish_browser_save(&mut self, ctx: &egui::Context, ticket: PickId) -> Option<SaveThen> {
+        if self.pending_save.as_ref()?.browser.as_ref()?.ticket != ticket {
+            return None; // An export has its own picker consumer.
+        }
+        let picked = self.host.files().take_answer(ticket)?;
+        let mut pending = self.pending_save.take()?;
+        let browser = pending.browser.take()?;
         let id = pending.key;
         let name = self.session.get(id).map(|d| d.name.clone()).unwrap_or_default();
         let saved = match picked {
             // The picker wrote the file the user chose; the document takes its name.
             Picked::Saved { path, .. } => {
-                let saved = self.finish_delivery(ctx, browser.snapshot, Some(path.to_string_lossy().into_owned()));
+                let saved = self.finish_browser_delivery(ctx, browser.snapshot, Some(path.to_string_lossy().into_owned()));
                 if saved {
                     self.notify_fmt("Saved {name}", &[("name", &short_name(&path))]);
                 }
@@ -336,7 +366,7 @@ impl PdfCraftApp {
             }
             // A download names no file the app could write again: the document keeps its own.
             Picked::Downloaded(file) => {
-                let saved = self.finish_delivery(ctx, browser.snapshot, None);
+                let saved = self.finish_browser_delivery(ctx, browser.snapshot, None);
                 if saved {
                     self.notify_fmt("Downloaded {name}", &[("name", &file)]);
                 }
@@ -349,10 +379,24 @@ impl PdfCraftApp {
             // Open answers never come to a save.
             Picked::Cancelled | Picked::Unavailable(_) | Picked::Paths(_) | Picked::Contents(_) => false,
         };
-        let then = if saved { pending.after.take() } else { pending.failed.take() };
-        if let Some(then) = then {
-            then(self, ctx);
+        if saved { pending.after.take() } else { pending.failed.take() }
+    }
+
+    /// A successful write can contain an older snapshot. Undo must never make that older file
+    /// look like the current document's saved copy. Copies do not claim a saved snapshot.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn finish_browser_delivery(&mut self, ctx: &egui::Context, snapshot: Option<DeliverySnapshot>, path: Option<String>) -> bool {
+        let Some(snapshot) = snapshot else { return true };
+        let id = snapshot.id;
+        let saved = self.finish_delivery(ctx, snapshot, path);
+        if self.browser_saves.is_some() {
+            if saved {
+                self.browser_save_invalidated.remove(&id);
+            } else if self.session.get(id).is_some() {
+                self.browser_save_invalidated.insert(id);
+            }
         }
+        saved
     }
 
     /// Each pass: the save picker's answer, and the changed-on-disk question's. Neither is the
@@ -695,6 +739,15 @@ impl PdfCraftApp {
     }
 }
 
+/// Ordinary Save keeps the document's stable identity; Save As is always a new pick, and a
+/// copy may never become the document's reusable file.
+#[cfg(any(target_arch = "wasm32", test))]
+fn browser_save_request(id: DocId, name: String, target: SaveTarget) -> PickRequest {
+    let name = if name.to_ascii_lowercase().ends_with(".pdf") { name } else { format!("{name}.pdf") };
+    let purpose = if target == SaveTarget::Copy { "copy".into() } else { format!("{}{}", crate::DOCUMENT_SAVE_PURPOSE, id.0) };
+    PickRequest::save(purpose).file_name(name).suggested_extension("pdf").save_as(target != SaveTarget::InPlace).filter("PDF", &["pdf"])
+}
+
 /// Whether `view` holds content that a saved or delivered Apply redactions removed: a saved step
 /// is undone, cannot be redone, fewer steps are in effect than were delivered, or the document's
 /// redaction lineage does not start with the delivered one (or the document is missing).
@@ -823,6 +876,60 @@ mod delivery_tests {
         app.undo(&ctx); // the rotation
         app.undo(&ctx); // the delivered redaction
         assert!(super::restores_saved_redactions(&app.views[0], app.session.get(id)), "undoing the delivered redaction must be noticed");
+    }
+
+    #[test]
+    fn undo_during_save_as_defers_close_and_asks_after_the_older_write() {
+        use craft::ui::dialog::HostedUnsavedChangesDialog;
+        use pdfcraft_engine::Edit;
+        use std::{cell::Cell, rc::Rc};
+
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        let bytes = app.session.save_bytes(id).unwrap();
+        let snapshot = app.delivery_snapshot(id, bytes.clone()).unwrap();
+        let pending = Rc::new(Cell::new(true));
+        let waiting = pending.clone();
+        app.browser_saves = Some(crate::BrowserSaves { take: Box::new(Vec::new), pending: Box::new(move || waiting.get()) });
+
+        app.undo(&ctx);
+        assert!(!app.session.get(id).unwrap().dirty, "Undo returned to the old on-disk baseline");
+        app.request_close_tab(&ctx, 0);
+        assert_eq!(app.views.len(), 1, "a pending write can invalidate even that baseline");
+        assert!(!app.dialogs.is_open::<HostedUnsavedChangesDialog>(), "reevaluate after the write, not before it");
+        assert!(app.work_at_risk());
+
+        let live_bytes = app.session.get(id).unwrap().bytes.clone();
+        pending.set(false);
+        assert!(!app.finish_browser_delivery(&ctx, Some(snapshot), Some("earlier.pdf".into())));
+        assert!(!Arc::ptr_eq(&live_bytes, &bytes));
+        assert!(Arc::ptr_eq(&app.session.get(id).unwrap().bytes, &live_bytes), "the written bytes aren't the live document");
+        app.resume_close_after_browser_save(&ctx);
+        assert_eq!(app.views.len(), 1);
+        assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>(), "the completed older write does not let Close discard the current version");
+    }
+
+    #[test]
+    fn browser_save_reuses_the_actual_chosen_name_but_a_copy_never_owns_it() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let id = app.views[0].id;
+        let initial = browser_save_request(id, "proposed.pdf".into(), SaveTarget::As);
+        assert!(initial.save_as);
+        let snapshot = app.delivery_snapshot(id, app.session.save_bytes(id).unwrap()).unwrap();
+        assert!(app.finish_browser_delivery(&ctx, Some(snapshot), Some("chosen.pdf".into())));
+        let name = app.session.get(id).unwrap().name.clone();
+        for _ in 0..2 {
+            let next = browser_save_request(id, name.clone(), SaveTarget::InPlace);
+            assert_eq!(next.purpose, initial.purpose);
+            assert_eq!(next.file_name.as_deref(), Some("chosen.pdf"));
+            assert!(!next.save_as);
+        }
+        let export = browser_save_request(id, name, SaveTarget::Copy);
+        assert!(export.save_as);
+        assert!(!export.purpose.starts_with(crate::DOCUMENT_SAVE_PURPOSE));
     }
 
     #[test]

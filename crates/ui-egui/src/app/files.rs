@@ -1262,6 +1262,7 @@ impl PdfCraftApp {
             self.placed_signatures.remove(&id);
             self.attachment_zones.remove(&id);
             self.attachment_tabs.remove(&id);
+            self.browser_save_invalidated.remove(&id);
             self.forget_recovery(id);
             self.session.close(id);
         }

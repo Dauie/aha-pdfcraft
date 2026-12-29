@@ -938,6 +938,24 @@ fn interacting_with_comment_box_does_not_select_page_text() {
 }
 
 #[test]
+fn newly_typed_comment_text_is_reported_before_another_frame() {
+    let reported = std::rc::Rc::new(std::cell::Cell::new(false));
+    let out = reported.clone();
+    let mut h = harness(move |app| app.host_dirty = Some(Box::new(move |dirty| out.set(dirty))));
+    h.set_option("quick", "note").unwrap();
+    click_pt(&mut h, (250.0, 180.0));
+    h.run_steps(3);
+    field(&h, "Add a comment").focus();
+    h.run_steps(2);
+    assert!(!reported.get(), "opening an empty composer is not work at risk");
+
+    h.event(egui::Event::Text("unsent annotation".into()));
+    h.step();
+    assert_eq!(h.state().views[0].session.comments.composer.as_ref().unwrap().text, "unsent annotation");
+    assert!(reported.get(), "the leave warning must already be on in the frame that drew the new text");
+}
+
+#[test]
 fn selected_text_copy_action_closes_the_bar_and_keeps_the_selection() {
     let mut h = harness(|_| {});
     h.state_mut().views[0].select_text(0, 4, 8);
@@ -1301,6 +1319,76 @@ fn sticky_note_composer_posts_and_returns_to_select() {
     assert_eq!(comments(&h).len(), 1);
 }
 
+/// The text in the open comment card.
+fn draft<'a>(h: &'a Harness<'static, PdfCraftApp>) -> Option<&'a str> {
+    h.state().views[0].session.comments.composer.as_ref().map(|c| c.text.as_str())
+}
+
+/// A shortcut must not throw away the note or post it. Only explicit cancellation discards it.
+#[test]
+fn a_shortcut_keeps_the_comment_being_typed() {
+    for (key, zoom_in) in [(egui::Key::Equals, true), (egui::Key::Minus, false)] {
+        for delay in 1..=3 {
+            let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+            click_pt(&mut h, (250.0, 180.0));
+            h.get_by_role_and_label(Role::MultilineTextInput, "Add a comment").type_text("Draft");
+            h.run_steps(delay);
+            assert_eq!(draft(&h), Some("Draft"), "the note actually received the text");
+            let zoom = h.state().views[0].zoom();
+            h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+            h.run_steps(5);
+            let after = h.state().views[0].zoom();
+            assert!(if zoom_in { after > zoom } else { after < zoom }, "the shortcut ran");
+            assert_eq!(draft(&h), Some("Draft"), "{key:?} after {delay} frames");
+            assert_eq!(h.state().first_dirty(), Some(0));
+            assert!(comments(&h).is_empty(), "nothing is posted by it");
+            let editor = h.get_by_role_and_label(Role::MultilineTextInput, "Add a comment");
+            assert_eq!(editor.value().as_deref(), Some("Draft"), "the open editor still shows the draft");
+            if zoom_in {
+                editor.focus();
+                h.run_steps(2);
+                h.key_press(egui::Key::Escape);
+            } else {
+                h.get_by_label("Cancel").click();
+            }
+            h.run_steps(3);
+            assert_eq!(draft(&h), None, "explicit cancellation discards the note");
+            assert_eq!(h.state().first_dirty(), None);
+            h.key_press_modifiers(egui::Modifiers::COMMAND, key);
+            h.run_steps(5);
+            assert_eq!(draft(&h), None, "a later shortcut doesn't bring it back");
+        }
+    }
+}
+
+/// Save writes the comment being typed, as it does the text of a box or a form field.
+#[test]
+fn saving_posts_the_comment_being_typed() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-ui-comment-draft-{}.pdf", std::process::id()));
+    let target = path.to_string_lossy().into_owned();
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+    let id = h.state().views[0].id;
+    let bytes = h.state().session.get(id).unwrap().bytes.as_ref().clone();
+    std::fs::write(&path, &bytes).unwrap();
+    h.state_mut().close_tab(0);
+    h.state_mut().open_bytes(&egui::Context::default(), "draft.pdf", Some(target), bytes).unwrap();
+    h.run_steps(3);
+    h.set_option("quick", "note").unwrap();
+    click_pt(&mut h, (250.0, 180.0));
+    field(&h, "Add a comment").type_text("Draft");
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::S);
+    h.run_steps(6);
+    assert_eq!(draft(&h), None, "posted");
+    assert_eq!(comments(&h).iter().map(|c| c.contents.as_deref()).collect::<Vec<_>>(), [Some("Draft")]);
+    let mut session = pdfcraft_engine::Session::new();
+    let saved = session.open("saved.pdf", None, std::fs::read(&path).unwrap().into(), None).unwrap();
+    let _ = std::fs::remove_file(&path);
+    let saved = session.get(saved).unwrap();
+    assert!(saved.info.annotations.iter().any(|a| a.contents.as_deref() == Some("Draft")), "it is in the file");
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
+}
+
 /// #2583: a sticky note is saved NoRotate, so on a turned page its icon is drawn upright from
 /// where it was placed (right and down), not where its `/Rect` lies as displayed. The Select tool
 /// picks it where it is drawn.
@@ -1494,6 +1582,56 @@ fn a_dragged_text_box_wraps_inside_its_border() {
     post_text(&mut h, "word word");
     let r = rect_of(&h, "word word");
     assert!((r[3] - r[1] - (2.0 * 14.4 + 2.0 * 5.0 + 2.0)).abs() < 1.0, "two lines inside the border: {r:?}");
+}
+
+#[test]
+fn clipboard_waits_for_typed_selection_but_click_and_delete_share_a_frame() {
+    use egui::{Event, Key, Modifiers, PointerButton, RawInput};
+
+    let key = |key, pressed, modifiers| Event::Key { key, physical_key: Some(key), pressed, repeat: false, modifiers };
+    let at = egui::pos2(480.0, 240.0);
+    let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+    let click_delete = vec![Event::PointerMoved(at), button(true), button(false), key(Key::Delete, true, Modifiers::NONE), key(Key::Delete, false, Modifiers::NONE)];
+    let ctx = egui::Context::default();
+    crate::support::install_runtime(&ctx);
+    let mut app = crate::control::new_app();
+    let mut raw = RawInput { events: click_delete.clone(), ..Default::default() };
+    eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+    assert_eq!(raw.events, click_delete, "click and Delete stay together");
+
+    for (shortcut, event) in [(Key::C, Event::Copy), (Key::X, Event::Cut)] {
+        let ctx = egui::Context::default();
+        crate::support::install_runtime(&ctx);
+        let mut app = crate::control::new_app();
+        let select = key(Key::Home, true, Modifiers::SHIFT);
+        let command = key(shortcut, true, Modifiers::CTRL);
+        let live = vec![
+            Event::ModifiersChanged(Modifiers::CTRL),
+            command.clone(),
+            event.clone(),
+            key(shortcut, false, Modifiers::CTRL),
+            Event::ModifiersChanged(Modifiers::NONE),
+        ];
+        let mut raw = RawInput { events: live.clone(), ..Default::default() };
+        eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+        assert_eq!(raw.events, live, "{event:?} alone is immediate");
+        ctx.run_ui(raw, |_| {}).textures_delta.clear();
+
+        let letter = Event::Text("a".into());
+        let events = [vec![letter.clone(), Event::ModifiersChanged(Modifiers::SHIFT), select.clone(), key(Key::Home, false, Modifiers::SHIFT), Event::ModifiersChanged(Modifiers::NONE)], live].concat();
+        let mut raw = RawInput { events: events.clone(), ..Default::default() };
+        let mut frames = Vec::new();
+        for _ in 0..8 {
+            eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
+            frames.push(raw.events.clone());
+            ctx.run_ui(raw, |_| {}).textures_delta.clear();
+            raw = RawInput::default();
+        }
+        let frame_of = |e| frames.iter().position(|f| f.contains(e)).unwrap();
+        assert!(frame_of(&letter) < frame_of(&select) && frame_of(&select) < frame_of(&event), "{event:?}: selection needs a frame before clipboard");
+        assert_eq!(frame_of(&command), frame_of(&event));
+        assert_eq!(frames.concat(), events);
+    }
 }
 
 #[test]
@@ -4810,6 +4948,72 @@ fn a_pop_ups_unsaved_work_follows_its_comment_or_is_dropped() {
     assert!(h.state_mut().apply_edit(&ctx_h, Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 }));
     h.run_steps(3);
     assert!(!shows(&h, "First again"), "the unsaved text is dropped");
+}
+
+#[test]
+fn closing_the_document_asks_about_unposted_popup_reply_and_panel_text() {
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
+
+    let asks_without_posting = |h: &mut Harness<'static, PdfCraftApp>, entry: &str| {
+        let id = h.state().views[0].id;
+        let before: Vec<_> = comments(h).into_iter().map(|a| (a.index, a.contents)).collect();
+        assert!(!h.state().session.get(id).unwrap().dirty, "{entry}: only the draft is unsaved");
+        let ctx = h.ctx.clone();
+        h.state_mut().request_close_tab(&ctx, 0);
+        assert_eq!(h.state().views.len(), 1, "{entry}: the draft keeps its tab open");
+        assert!(h.state().dialogs.is_open::<HostedUnsavedChangesDialog>(), "{entry}: close asks first");
+        let after: Vec<_> = comments(h).into_iter().map(|a| (a.index, a.contents)).collect();
+        assert_eq!(after, before, "{entry}: asking did not post the draft");
+    };
+
+    let mut popup = harness_with_bytes(BLUE_NOTE_WITH_OPEN_POP_UP.to_vec(), |_| {});
+    let at = popup.query_all_by(|n| shows_text(n, "A note")).next().expect("the pop-up's editor").rect().right_center() - egui::vec2(4.0, 0.0);
+    click(&mut popup, at);
+    popup.event(egui::Event::Text(" draft".into()));
+    popup.run_steps(1);
+    assert!(popup.query_all_by(|n| shows_text(n, "A note draft")).next().is_some());
+    asks_without_posting(&mut popup, "pop-up edit");
+
+    // Keep the same note and open popup, but leave enough room for the reply editor's centre
+    // to be inside its painted body instead of below the clipped scroll viewport.
+    let larger_popup = String::from_utf8_lossy(BLUE_NOTE_WITH_OPEN_POP_UP).replace("/Rect [120 20 260 120]", "/Rect [70 20 295 190]");
+    let mut reply = harness_with_bytes(larger_popup.into_bytes(), |_| {});
+    let button = reply.get_by_role_and_label(Role::Button, "Reply").rect().center();
+    click(&mut reply, button);
+    let field_at = reply.get_by_role_and_label(Role::MultilineTextInput, "Reply").rect().left_top() + egui::vec2(12.0, 10.0);
+    click(&mut reply, field_at);
+    reply.run_steps(1);
+    reply.get_by_role_and_label(Role::MultilineTextInput, "Reply").type_text("unposted answer");
+    reply.run_steps(1);
+    assert_eq!(reply.get_by_role_and_label(Role::MultilineTextInput, "Reply").value().as_deref(), Some("unposted answer"));
+    asks_without_posting(&mut reply, "pop-up reply");
+
+    let mut panel = harness(|app| app.set_option(&egui::Context::default(), "panel", "comments").unwrap());
+    field(&panel, "Add a comment").click();
+    panel.run_steps(2);
+    field(&panel, "Add a comment").type_text("unposted panel note");
+    panel.run_steps(1);
+    assert_eq!(panel.state().views[0].session.comments.panel.new_comment, "unposted panel note");
+    asks_without_posting(&mut panel, "Comments panel");
+}
+
+#[test]
+fn an_open_empty_popup_reply_conservatively_asks_before_closing() {
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
+
+    let mut h = harness_with_bytes(BLUE_NOTE_WITH_OPEN_POP_UP.to_vec(), |_| {});
+    assert!(h.state().first_dirty().is_none(), "an untouched open note alone isn't unsaved");
+    let before = comments(&h).len();
+    h.get_by_role_and_label(Role::Button, "Reply").click();
+    h.run_steps(2);
+    assert!(field(&h, "Reply").value().unwrap_or_default().is_empty());
+    let id = h.state().views[0].id;
+    assert!(!h.state().session.get(id).unwrap().dirty);
+    let ctx = h.ctx.clone();
+    h.state_mut().request_close_tab(&ctx, 0);
+    assert!(h.state().dialogs.is_open::<HostedUnsavedChangesDialog>());
+    assert_eq!(h.state().views.len(), 1);
+    assert_eq!(comments(&h).len(), before, "an empty reply isn't posted");
 }
 
 /// #2137 review: text typed into a pop-up and not yet saved is saved when × closes the window:

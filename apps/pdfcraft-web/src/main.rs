@@ -5,8 +5,14 @@
 
 // PLAN: apps/pdfcraft-web/Cargo.toml needs `craft = { workspace = true, features = ["host", "platform", "ui", "web-host"] }`; the manifest is not in this set's Files table.
 
+#[cfg(target_arch = "wasm32")]
+mod aha_handoff;
 #[cfg(any(target_arch = "wasm32", test))]
 mod api;
+#[cfg(any(target_arch = "wasm32", test))]
+mod browser_write_queue;
+#[cfg(target_arch = "wasm32")]
+mod kept_files;
 
 #[cfg(target_arch = "wasm32")]
 fn main() {
@@ -14,9 +20,16 @@ fn main() {
 
     use pdfcraft_ui_egui::{AppServices, PdfCraftApp};
 
+    if !crate::aha_handoff::accepts_page() {
+        crate::aha_handoff::failed();
+        return;
+    }
     let options = eframe::WebOptions { renderer: eframe::Renderer::Glow, ..Default::default() };
     wasm_bindgen_futures::spawn_local(async move {
-        let Some(canvas) = app_canvas() else { return };
+        let Some(canvas) = app_canvas() else {
+            crate::aha_handoff::failed();
+            return;
+        };
         let started = eframe::WebRunner::new()
             .start(
                 canvas,
@@ -25,6 +38,7 @@ fn main() {
                     // `settings::open()` is a store over `craft::settings::LocalStorageFiles` on wasm32, with the former PrintCraft key migrated.
                     let settings = pdfcraft_ui_egui::settings::open();
                     install_runtime(cc, startup_lang(settings.get().behavior.language.as_deref()))?;
+                    crate::aha_handoff::install(&cc.egui_ctx);
                     let ctx = cc.egui_ctx.clone();
                     let wake = craft::host::Wake::new(move || ctx.request_repaint());
                     // Files to open: a `?file=` download, the embedding page's `pdfcraft:open`, a drop.
@@ -36,14 +50,27 @@ fn main() {
                         ..craft::platform::browser_files::PickLimits::DEFAULT
                     };
                     let file_wake = wake.clone();
-                    let files = craft::platform::browser_files::BrowserFiles::new(move || file_wake.wake())
-                        .limits(limits)
-                        .page_saves(craft_web_host::files::page_save);
+                    let bridge = app_canvas().as_ref().and_then(host::Bridge::connect);
+                    let files = craft::platform::browser_files::BrowserFiles::new(move || file_wake.wake()).limits(limits);
+                    let (files, kept): (Arc<dyn craft::host::Files>, _) = if bridge.is_some() {
+                        (Arc::new(files.page_saves(craft_web_host::files::page_save)), None)
+                    } else {
+                        let write_wake = wake.clone();
+                        let kept = Arc::new(kept_files::KeptFiles::new(Arc::new(files), move || write_wake.wake()));
+                        (kept.clone(), Some(kept))
+                    };
                     let app_host = craft::host::Host::builder(pdfcraft_ui_egui::APP_INFO)
-                        .files(Arc::new(files))
+                        .files(files)
                         .i18n(pdfcraft_ui_egui::i18n::host_catalogs())
                         .build();
                     let mut app = PdfCraftApp::with_host(Arc::new(app_host), AppServices::system(&cc.egui_ctx, intake));
+                    if let Some(kept) = kept {
+                        let pending = kept.clone();
+                        app.browser_saves = Some(pdfcraft_ui_egui::BrowserSaves {
+                            take: Box::new(move || kept.take_completed()),
+                            pending: Box::new(move || pending.has_pending_saves()),
+                        });
+                    }
                     app.session = std::mem::take(&mut app.session).with_wall_clock(
                         || (js_sys::Date::now() / 1000.0).floor() as i64,
                         // JavaScript reports minutes west of UTC; the session uses seconds east.
@@ -69,7 +96,7 @@ fn main() {
                             match fetch_bytes(&url).await {
                                 Ok(bytes) => opens.open_bytes(name, Arc::from(bytes)),
                                 Err(e) => {
-                                    eframe::web_sys::console::error_1(&format!("PdfCraft: could not fetch {url}: {e}").into());
+                                    eframe::web_sys::console::error_1(&format!("Aha Imprint: could not fetch {url}: {e}").into());
                                     // Shown in the app too, not only in the console (#173).
                                     let text = pdfcraft_ui_egui::i18n::fmt(
                                         pdfcraft_ui_egui::i18n::t("Couldn't open {name}: {e}"),
@@ -84,7 +111,7 @@ fn main() {
                     // same-origin page embedding PdfCraft in an iframe (such as the Nextcloud
                     // app), or `data-host="page"` on the canvas, a host that runs the module in
                     // its own document.
-                    if let Some(bridge) = app_canvas().as_ref().and_then(host::Bridge::connect) {
+                    if let Some(bridge) = bridge {
                         // `?author=`: the host's name for the user signs their comments,
                         // unless they chose a name in PdfCraft (the web default is "Guest").
                         if let Some(author) = query_param("author").map(|a| a.trim().to_string()).filter(|a| !a.is_empty())
@@ -98,7 +125,7 @@ fn main() {
                         bridge.post_ready();
                     } else if query_param("host").as_deref() == Some("parent") {
                         eframe::web_sys::console::warn_1(
-                            &"PdfCraft: ?host=parent needs a framing page on the same origin; saves download instead".into(),
+                            &"Aha Imprint: ?host=parent needs a framing page on the same origin; saves download instead".into(),
                         );
                     }
                     // `?control`: `window.pdfcraft`, the page's command API (`api`). Opt-in: the control
@@ -113,6 +140,7 @@ fn main() {
                 }),
             )
             .await;
+        crate::aha_handoff::started(started.is_ok());
         if let Err(e) = started {
             eframe::web_sys::console::error_1(&e);
             if let Some(bridge) = app_canvas().as_ref().and_then(host::Bridge::connect) {
@@ -266,13 +294,13 @@ mod host {
     /// intake, which wakes the app. The host bridge has already cleaned the supplied name.
     fn queue_open(name: &str, data: &FileData, opens: &IntakeSender) {
         let FileData::Bytes(view) = data else {
-            eframe::web_sys::console::warn_1(&format!("PdfCraft: host file {name} came as a File; PdfCraft reads bytes only; not opened").into());
+            eframe::web_sys::console::warn_1(&format!("Aha Imprint: host file {name} came as a File; Aha Imprint reads bytes only; not opened").into());
             return;
         };
         // A file from the host is untrusted input: refuse an oversized one before copying it into the app's memory.
         if data.size() > MAX_OPEN_BYTES as f64 {
             eframe::web_sys::console::warn_1(
-                &format!("PdfCraft: host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20).into(),
+                &format!("Aha Imprint: host file is {} bytes, over the {} MiB host open limit; not opened", data.size(), MAX_OPEN_BYTES >> 20).into(),
             );
             return;
         }

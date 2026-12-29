@@ -17,7 +17,6 @@
 
 use std::collections::{HashMap, HashSet};
 
-use craft::quit::CloseScope;
 use craft::ui::canvas::{PanePress, SplitAt, SplitLayout, SplitViews, TabDropTarget};
 use craft::ui::contract::Bind; // PLAN: assumed path of `Bind` through the facade
 use pdfcraft_engine::DocId;
@@ -347,9 +346,16 @@ impl PdfCraftApp {
         }
     }
 
-    /// End split view: the second pane's tabs join the main strip, except second views of
-    /// documents the main pane has open already, which close.
+    /// End split view: second-pane tabs join the main strip, except clean twins, which close.
     pub fn unsplit(&mut self) {
+        // Check before moving anything: a twin can hold work that isn't in the shared document.
+        if let Some(i) = self.views.iter().enumerate().position(|(i, v)| {
+            v.pane.place == Place::Second && self.has_view_local_work(i)
+                && self.views.iter().any(|w| w.id == v.id && w.pane.place == Place::Main)
+        }) {
+            self.keep_view_with_work(i);
+            return;
+        }
         self.panes.split = None;
         for i in (0..self.views.len()).rev() {
             let Some((id, place)) = self.views.get(i).map(|v| (v.id, v.pane.place)) else { continue };
@@ -365,7 +371,8 @@ impl PdfCraftApp {
     }
 
     /// Move tab `index` to `place` and make it active. A pane that shows its document already
-    /// keeps the view it has, and the moving one closes. Returns the tab's index afterwards.
+    /// keeps the view it has, and the moving one closes if it has no work of its own.
+    /// Returns the tab's index afterwards, or `None` if the move was blocked.
     pub fn move_tab_to(&mut self, index: usize, place: Place) -> Option<usize> {
         let (id, key, from) = self.views.get(index).map(|v| (v.id, v.pane.key, v.pane.place))?;
         if from == place {
@@ -376,6 +383,10 @@ impl PdfCraftApp {
             self.panes.split = Some(Split::new(false));
         }
         if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key) {
+            if self.has_view_local_work(index) {
+                self.keep_view_with_work(index);
+                return None;
+            }
             let keep = self.views.get(there).map(|v| v.pane.key);
             self.drop_view(index);
             self.active = keep.and_then(|k| self.tab_with_key(k));
@@ -390,14 +401,18 @@ impl PdfCraftApp {
         Some(index)
     }
 
-    /// Quitting with unsaved documents: one tab per document first, so each document is asked
-    /// about once (a tab with typing of its own stays, to be asked about).
-    fn one_tab_per_document(&mut self) {
-        for i in (0..self.views.len()).rev() {
-            let Some(id) = self.views.get(i).map(|v| v.id) else { continue };
-            if self.views.iter().take(i).any(|v| v.id == id) && !self.has_unsaved_typing(i) {
-                self.drop_view(i);
-            }
+    /// Work the other view of a document does not hold.
+    pub(crate) fn has_view_local_work(&self, index: usize) -> bool {
+        self.has_unsaved_typing(index) || self.has_unposted_review_text(index)
+    }
+
+    /// Keep the view open and bring its work forward rather than discarding it implicitly.
+    pub(crate) fn keep_view_with_work(&mut self, index: usize) {
+        self.active = Some(index);
+        if self.has_unposted_review_text(index) {
+            self.notify_tr("Post or discard the comment draft before closing.");
+        } else {
+            self.notify_tr("Finish editing this tab before closing it.");
         }
     }
 
@@ -410,7 +425,7 @@ impl PdfCraftApp {
     /// asked about by its last tab only (another tab of it keeps them open); typing a tab holds
     /// of its own, by that tab.
     pub(crate) fn asks_before_closing(&self, index: usize) -> bool {
-        if self.has_twin(index) { self.has_unsaved_typing(index) } else { self.has_unsaved_work(index) }
+        if self.has_twin(index) { self.has_view_local_work(index) } else { self.has_unsaved_work(index) }
     }
 
     /// The tab that comes forward when the active tab closes (it was at `index`, in `place`, and
@@ -445,12 +460,8 @@ impl PdfCraftApp {
     }
 }
 
-/// Once a frame, before anything is drawn: the panes settle (and a quit asks about each document
-/// once).
+/// Once a frame, before anything is drawn: the panes settle.
 pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
-    if app.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
-        app.one_tab_per_document();
-    }
     app.drain_reveals();
     app.settle_panes(ctx);
     // A tab off screen runs no page view this frame, so no pass records its gestures.

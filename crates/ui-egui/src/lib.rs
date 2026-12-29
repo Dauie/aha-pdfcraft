@@ -15,11 +15,14 @@
 pub const UPDATE_APP: craft::update::app::App = craft::update::app::App {
     icon_png: Some(include_bytes!("../../../assets/app-icon/hicolor/128x128/apps/ai.storyteller.pdfcraft.png")),
     accent: Some([0xb7, 0x02, 0x28]),
+    name: "Aha Imprint",
+    // Only this fork's own releases, never the original project's.
+    repo: "Dauie/aha-pdfcraft",
     ..craft::update::suite::PDFCRAFT
 };
 
 /// PdfCraft as the framework's services know it (the host, About, recovery).
-pub const APP_INFO: craft::host::AppInfo = craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
+pub const APP_INFO: craft::host::AppInfo = craft::host::AppInfo { id: "pdfcraft", name: "Aha Imprint", version: env!("CARGO_PKG_VERSION") };
 
 /// Translate an English UI string into the current language (see [`i18n`]).
 macro_rules! tl {
@@ -40,6 +43,7 @@ mod chrome;
 pub use combine_ui::{CombineView, Lock as CombineLock, SortKey};
 mod commands;
 pub mod control;
+pub mod keystrokes;
 mod menus;
 mod properties_session;
 /// Header & footer / watermark / background dialog types (tests and automation).
@@ -130,7 +134,7 @@ use dialogs::rename_ui;
 use dialogs::standards_ui;
 use dialogs::word_count_ui;
 pub use home::folders_ui;
-pub use hooks::{HostDirtyFn, HostSaveFn};
+pub use hooks::{BrowserSaves, CompletedBrowserSave, DOCUMENT_SAVE_PURPOSE, HostDirtyFn, HostSaveFn};
 use menus::tab_context;
 use panels::all_tools_ui;
 use panels::comments_panel;
@@ -292,6 +296,8 @@ pub struct PdfCraftApp {
     /// A field refused the typing committed this frame: the shortcuts pressed in the same frame
     /// (⌘S right after Enter), which fire at the start of the next, don't run behind the refusal.
     pub(crate) typing_refused: bool,
+    /// Hands the keys of a slow frame over in steps, so that fast typing loses none.
+    pub(crate) keystrokes: keystrokes::Keystrokes,
     pub mode: Mode,
     /// Workspace used for newly opened PDFs; independent of PDF Initial View metadata.
     pub default_mode: Mode,
@@ -565,6 +571,11 @@ pub struct PdfCraftApp {
     pub(crate) save_flow: craft::dialogs::save::SaveFlow<DocId>,
     /// A save waiting for the answer to a question it asked.
     pub(crate) pending_save: Option<editing::save::PendingSave>,
+    /// Only the standalone browser supplies this queue.
+    pub browser_saves: Option<BrowserSaves>,
+    pub(crate) browser_close_after_save: Option<editing::close::DeferredBrowserClose>,
+    /// A write changed the physical file without saving this document's current contents.
+    pub(crate) browser_save_invalidated: std::collections::HashSet<pdfcraft_engine::DocId>,
     /// Folders pinned to Home, and what they held when last listed.
     pub pinned: folders_ui::PinnedFolders,
     /// The pinned folders being listed off the UI thread.

@@ -146,9 +146,10 @@ impl PdfCraftApp {
         let front = self.pane_front(panes::Place::Main);
         let dirty = front.is_some_and(|i| self.has_unsaved_work(i));
         let mark = if dirty { " •" } else { "" };
+        let studio = crate::menus::studio_name();
         let titled = |name: Option<String>| {
             name.or_else(|| self.combine_showing().then(|| tl!("Combine files").to_owned()))
-                .map_or_else(|| "PdfCraft".to_owned(), |name| format!("{name}{mark} — PdfCraft"))
+                .map_or_else(|| studio.to_owned(), |name| format!("{name}{mark} — {studio}"))
         };
         let title = titled(front.and_then(|i| crate::canvas::tab_label(self, i)));
         // The web page's title is what an embedding host reads to tell which file opened, so it
@@ -306,6 +307,7 @@ impl PdfCraftApp {
             active: None,
             last_frame_active: None,
             typing_refused: false,
+            keystrokes: Default::default(),
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
             view_defaults: Default::default(),
@@ -428,6 +430,9 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             save_flow: Default::default(),
             pending_save: None,
+            browser_saves: None,
+            browser_close_after_save: None,
+            browser_save_invalidated: Default::default(),
             pinned: Default::default(),
             pinned_tools: Vec::new(),
             script_messages: std::collections::VecDeque::new(),
@@ -795,6 +800,12 @@ impl PdfCraftApp {
 impl eframe::App for PdfCraftApp {
     /// The runtime's fired commands and this frame's root values, before egui reads the input.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        let place = crate::keystrokes::Place::of(ctx);
+        if self.keystrokes.clipboard_now(ctx, raw, place) {
+            self.keystrokes.hand_over_clipboard(ctx, raw);
+        } else {
+            self.keystrokes.hand_over(ctx, raw, place);
+        }
         // The commands the keys and clicks an agent queued fire here, held to its folders.
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.prepare_raw_input(ctx, raw));
@@ -851,6 +862,9 @@ impl eframe::App for PdfCraftApp {
         let scope = self.agent_scope();
         crate::agent_scope::confine(scope.as_ref(), || self.guarded_frame(&ctx, |app| app.ui_unguarded(ui)));
         self.settle_agent_input(&ctx);
+        // Text fields can gain unsaved work in the draw pass. Do not leave the browser's
+        // beforeunload decision at the pre-draw value until the next animation frame.
+        self.publish_leave_warning();
         self.end_ui();
         if !self.frame_panicked
             && let Some(start) = self.startup_time.take()
@@ -861,6 +875,18 @@ impl eframe::App for PdfCraftApp {
 }
 
 impl PdfCraftApp {
+    fn publish_leave_warning(&mut self) {
+        if cfg!(target_arch = "wasm32") || self.host_dirty.is_some() {
+            // An OCR review not yet accepted or rejected is work the page would lose, too.
+            let dirty = self.work_at_risk();
+            if let Some(report) = self.host_dirty.as_mut() {
+                report(dirty);
+            }
+            #[cfg(target_arch = "wasm32")]
+            craft::quit::web::hold_leave(dirty);
+        }
+    }
+
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
@@ -903,16 +929,7 @@ impl PdfCraftApp {
         // Reload documents whose files a build rewrote (#431).
         #[cfg(not(target_arch = "wasm32"))]
         self.watch_files(ctx);
-        if self.host_dirty.is_some() {
-            // An OCR review not yet accepted or rejected is work the page would lose, too.
-            let dirty = self.work_at_risk();
-            if let Some(report) = self.host_dirty.as_mut() {
-                report(dirty);
-            }
-        }
-        // The browser asks before a reload or a tab close loses that work.
-        #[cfg(target_arch = "wasm32")]
-        craft::quit::web::hold_leave(self.work_at_risk());
+        self.publish_leave_warning();
         self.poll_print();
         // Scrolling and group-drag previews are transient: never resume after changing tabs,
         // opening a modal/palette, or returning to a window that lost focus.

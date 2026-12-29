@@ -210,6 +210,19 @@ fn threads(doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> (Vec<Commen
     (list, ThreadMap { keys, owner })
 }
 
+/// A search or an unchanged inline editor is not unsaved work. The panel's existing thread
+/// map identifies the current text, including replies and groups.
+pub(crate) fn has_unposted_text(view: &crate::DocView, doc: &pdfcraft_engine::Document, prefs: &CommentPrefs) -> bool {
+    let panel = &view.session.comments.panel;
+    if !panel.new_comment.trim().is_empty() || !panel.reply.trim().is_empty() {
+        return true;
+    }
+    let Some((thread, index, draft)) = panel.editing.as_ref() else { return false };
+    let (_, map) = threads(doc, prefs);
+    let original = map.key(*thread, *index).and_then(|key| annotation_at(&doc.info, key)).and_then(|a| a.contents.as_deref()).unwrap_or_default();
+    draft.as_str() != original
+}
+
 fn annotation_at(info: &DocInfo, key: (usize, usize)) -> Option<&Annotation> {
     info.annotations.iter().find(|a| (a.page, a.index) == key)
 }
